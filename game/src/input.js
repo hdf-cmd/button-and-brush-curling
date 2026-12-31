@@ -1,5 +1,6 @@
-// input.js — mouse and keyboard: aim with the mouse, set weight and turn,
-// deliver on click/Space, and sweep by holding while a stone slides.
+// input.js — pointer and keyboard: aim with the mouse (or touch drag),
+// set weight and turn, deliver on click/Space, sweep by holding while a
+// stone slides. Pointer Events unify mouse and touch.
 
 export function attachInput(canvas, handlers) {
   const toGameCoords = (event) => {
@@ -10,16 +11,21 @@ export function attachInput(canvas, handlers) {
     };
   };
 
-  canvas.addEventListener('mousemove', (event) => {
+  canvas.addEventListener('pointermove', (event) => {
     handlers.onAim(toGameCoords(event));
   });
 
-  canvas.addEventListener('mousedown', (event) => {
+  canvas.addEventListener('pointerdown', (event) => {
     event.preventDefault();
+    canvas.setPointerCapture?.(event.pointerId);
+    handlers.onAim(toGameCoords(event));
     handlers.onPress(toGameCoords(event));
   });
 
-  window.addEventListener('mouseup', () => handlers.onRelease());
+  const release = () => handlers.onRelease();
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  window.addEventListener('pointerup', release);
 
   canvas.addEventListener('wheel', (event) => {
     event.preventDefault();
@@ -28,7 +34,13 @@ export function attachInput(canvas, handlers) {
 
   const held = new Set();
   window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
+    if (event.repeat) {
+      // Weight keys repeat happily; everything else is one-shot.
+      if (['KeyW', 'KeyS', 'ArrowUp', 'ArrowDown', 'KeyQ', 'KeyE'].includes(event.code)) {
+        handlers.onKey(event.code, true);
+      }
+      return;
+    }
     held.add(event.code);
     handlers.onKey(event.code, true);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {

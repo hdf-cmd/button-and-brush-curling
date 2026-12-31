@@ -4,39 +4,79 @@
 [![rank](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 [![reward](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 
+A curling game for the browser, now in its second season on Sheet 3 of the
+Button & Brush Curling Club. Call your shot the way a skip does — guard,
+draw around, freeze, take-out — then sweep it home with two sweepers
+working in front of the stone, the crowd rising behind the boards and the
+house camera watching the button. Top-down sheet, real house, draws that
+curl late, sweeping that carries a stone farther and straightens its
+line, and the hammer passing to the team that did not score.
 
-A curling game for the browser: four ends against a rival skip on Sheet 3
-of the Button & Brush Curling Club. Top-down sheet, real house, guards,
-take-outs, draws that curl late, sweeping that carries a stone farther and
-straightens its line, and the hammer passing to the team that did not score.
+## What's new in v2
+
+- **Difficulty and match length** — Amateur / Club / Pro rival skips
+  (A/D or 1/2/3 on the title screen) and 4- or 8-end matches (E). A tied
+  match goes to an extra end.
+- **A skip that reads the scoreboard** — the rival guards when counting,
+  freezes instead of peeling when protecting a late lead, hunts doubles
+  and peels when chasing, blanks an end to keep the hammer, and sweeps
+  its own stones by skill level. Its intended line and ghost target stone
+  show while it reads the house.
+- **Every shot called and graded** — the HUD names your shot before
+  release (guard / corner guard / draw / freeze / take-out / peel /
+  hit & roll / tap-back), the end panel logs each call made or missed,
+  and match statistics track hit rate, take-outs and your best stone.
+- **Broadcast presentation** — glass scoreboard with per-end line score,
+  hammer and throwing indicators, a live house-camera inset magnifying
+  the button, shot-call badge, projected resting point while a stone
+  travels, and an aim HUD with line, weight and turn in one panel.
+- **People on the ice** — two animated sweepers scrubbing in front of
+  every travelling stone with a fan of polished ice, ice mist and chips,
+  the thrower sliding out of the hack, the skip calling line at the far
+  end, and a crowd that gets to its feet for big hits.
+- **Arena ice** — pebbled texture, skate scratches, frost blooms and
+  ferns, light-rig reflections and cones, advertising boards, worn hog
+  line paint. The static detail is cached offscreen; stones are
+  bevelled, speckled granite with rotating handles.
+- **Feel** — aim prediction simulates the real physics including first
+  contact and where struck stones finish; collision impact rings and
+  floating call-outs; stone wake and brush trails; last shot's line
+  stays on the ice and **V** replays it with a ghost stone.
+- **Sound, all synthesized** — granite clacks with a noise crack and low
+  thock, sliding rumble pitched by speed, brush hiss, crowd cheers with
+  hand-claps, score chimes. **M** mutes.
+- **Controls** — pause (P/Esc), restart (R), help overlay (H), fine aim
+  (Q/E), touch drag aiming.
 
 ## How to play
 
-- **Mouse** aims the delivery line. The dotted guide shows the curling path
-  and where the stone rests on empty ice at the current weight and turn.
-- **W / S** or the **mouse wheel** sets weight (the meter marks guard, draw,
-  hit and take-out zones; keys **1 / 2 / 3** jump to guard / draw / take-out
-  weight).
+- **Mouse** aims the delivery line. The dotted guide shows the curling
+  path, rings the first stone you would contact, ghosts struck stones
+  where they would finish, and marks where your stone rests.
+- **W / S** or the **mouse wheel** sets weight (the meter marks guard,
+  draw, hit and take-out zones; keys **1 / 2 / 3** jump to guard / draw /
+  take-out weight). **Q / E** nudges the line.
 - **A / D** chooses the turn — in-turn curls down, out-turn curls up.
 - **Click** or **Space** delivers the stone.
 - While your stone slides, **hold the mouse button or Space to sweep**:
   sweeping reduces friction and damps the curl, so a light stone can be
-  carried to the button and a curling stone held straight.
-- **M** toggles the synthesized rink sound (granite clacks, brush hiss).
+  carried to the button and a curling stone held straight. The dashed
+  projection shows where it finishes from here, sweeping-aware.
+- **V** replays your last shot · **P** pauses · **R** restarts ·
+  **H** shows help · **M** toggles sound.
 
 ## Rules in brief
 
-- 4 ends, 6 stones per team per end, alternating deliveries. You hold the
-  hammer (last stone) in the first end.
-- Only the team with the stone closest to the button scores, one point for
-  each of its stones closer than the opponent's best. Stones must touch the
-  house to count.
+- 4 or 8 ends, 6 stones per team per end, alternating deliveries. You
+  hold the hammer (last stone) in the first end; a tied match is decided
+  by an extra end.
+- Only the team with the stone closest to the button scores, one point
+  for each of its stones closer than the opponent's best. Stones must
+  touch the house to count.
 - The hammer passes to the team that did not score; a blank end keeps it.
 - A delivered stone that stops short of the far hog line without touching
-  another stone is removed (simplified hog-line rule). Stones past the back
-  line or off the side lines are out of play.
-- The rival skip guards when counting, takes out your shot stone when it is
-  open, peels guards, and draws around cover with the hammer.
+  another stone is removed (simplified hog-line rule). Stones past the
+  back line or off the side lines are out of play.
 
 ## Run it
 
@@ -51,17 +91,28 @@ or serve `game/` with any static HTTP server and open `game/index.html`.
 Staged demo positions for screenshots: `?shot=cover`, `?shot=aim`,
 `?shot=sweep`, `?shot=score`.
 
+Logic tests (physics, scoring, shot-calling, AI, render smoke):
+
+```sh
+node --test test/logic.test.mjs
+```
+
 ## Layout
 
 - `game/index.html`, `game/style.css` — page frame
-- `game/src/physics.js` — ice friction, curl, sweeping, collisions
+- `game/src/physics.js` — ice friction, curl, sweeping, collisions,
+  full shot preview and sliding projection
 - `game/src/scoring.js` — end scoring, hammer, throwing order
-- `game/src/ai.js` — the rival skip's shot selection
-- `game/src/render.js` — rink, stones, brush trail, scoreboard
-- `game/src/input.js` — mouse and keyboard
+- `game/src/shots.js` — shot classification, grading, match statistics
+- `game/src/ai.js` — the rival skip: difficulty levels, scoreboard-aware
+  strategy, sweep decisions
+- `game/src/render.js` — arena, ice, house camera, HUD, panels
+- `game/src/people.js` — sweepers, thrower, skip, crowd
+- `game/src/input.js` — pointer (mouse/touch) and keyboard
 - `game/src/audio.js` — WebAudio-synthesized sound, no audio files
 - `game/src/staging.js` — deterministic screenshot positions
 - `game/src/main.js` — match flow
+- `test/logic.test.mjs` — headless logic and render tests
 - `main.ts` — hands the game in (copies `game/` + `screenshots/`, writes
   `dossier.json`); `vendor/makefun-game.ts` is the kit library, unchanged
 - `screenshots/` — four renders of the game

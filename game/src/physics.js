@@ -174,3 +174,72 @@ export function previewRestingPoint(angle, weight, spin) {
   }
   return { x: ghost.x, y: ghost.y, path };
 }
+
+// Full preview of a delivery against the stones already in play: clone the
+// sheet, throw the ghost stone through the same physics, and report the
+// curling path, where it rests, the first stone it touches, and where every
+// struck stone finishes. The aim guide draws this, so the line you see is
+// the line the physics will actually take — curl, contact and all.
+export function previewShot(angle, weight, spin, stones) {
+  const clones = stones.filter((s) => s.live).map((s) => ({ ...s, vx: 0, vy: 0, moving: false }));
+  const byId = new Map(clones.map((s) => [s.id, s]));
+  const ghost = makeStone('you', SHEET.hackX, SHEET.centerY);
+  ghost.id = -1;
+  const speed = weightToSpeed(weight);
+  ghost.vx = Math.cos(angle) * speed;
+  ghost.vy = Math.sin(angle) * speed;
+  ghost.spin = spin;
+  ghost.moving = true;
+  const all = [...clones, ghost];
+  const path = [{ x: ghost.x, y: ghost.y }];
+  let contactStone = null;
+  let contactPoint = null;
+  const dt = 1 / 120;
+  for (let t = 0; t < 14; t += dt) {
+    const impacts = stepAllStones(all, dt, -999);
+    if (!contactStone && impacts.length > 0) {
+      // The struck stone is the live clone nearest the impact point.
+      const hit = impacts[0];
+      contactPoint = { x: hit.x, y: hit.y };
+      let best = Infinity;
+      for (const clone of clones) {
+        const d = Math.hypot(clone.x - hit.x, clone.y - hit.y);
+        if (d < best) { best = d; contactStone = stones.find((s) => s.id === clone.id) || null; }
+      }
+    }
+    if (Math.round(t / dt) % 11 === 0) path.push({ x: ghost.x, y: ghost.y });
+    if (!anyStoneMoving(all)) break;
+  }
+  path.push({ x: ghost.x, y: ghost.y });
+  const moved = clones
+    .filter((c) => {
+      const orig = stones.find((s) => s.id === c.id);
+      return orig && Math.hypot(c.x - orig.x, c.y - orig.y) > 6;
+    })
+    .map((c) => ({ id: c.id, team: c.team, x: c.x, y: c.y }));
+  void byId;
+  return {
+    path,
+    rest: { x: ghost.x, y: ghost.y },
+    contactStone,
+    contactPoint,
+    moved,
+    touched: ghost.touchedStone,
+  };
+}
+
+// Project where a stone already sliding will finish if nobody sweeps:
+// simulate a clone from its current position and velocity. Drawn as the
+// dashed continuation line while a stone travels.
+export function projectSlidingStone(stone, sweeping) {
+  const ghost = { ...stone };
+  const path = [{ x: ghost.x, y: ghost.y }];
+  const dt = 1 / 60;
+  for (let t = 0; t < 12; t += dt) {
+    stepStone(ghost, dt, sweeping);
+    if (Math.round(t / dt) % 6 === 0) path.push({ x: ghost.x, y: ghost.y });
+    if (!ghost.moving) break;
+  }
+  path.push({ x: ghost.x, y: ghost.y });
+  return { path, rest: { x: ghost.x, y: ghost.y } };
+}
