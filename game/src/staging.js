@@ -8,6 +8,8 @@ import { SHEET, makeStone } from './physics.js';
 import { throwingOrder } from './scoring.js';
 import { emptyStats } from './shots.js';
 import { seededRand } from './people.js';
+import { CHALLENGES, challengeStones, evaluateChallenge } from './challenges.js';
+import { setColourblindMode } from './render.js';
 
 function placed(team, x, y, angle) {
   const stone = makeStone(team, x, y);
@@ -89,6 +91,12 @@ function plausibleStats(you, rival) {
 }
 
 function base(state) {
+  state.mode = 'match';
+  state.musicOn = true;
+  state.colourblind = false;
+  state.challengeIndex = 0;
+  state.challengeStars = {};
+  state.challengeResult = null;
   state.difficulty = 'club';
   state.totalEnds = 4;
   state.paused = false;
@@ -268,6 +276,34 @@ export function applyShot(state, shot) {
     state.crowdExcitement = 0.9;
     state.message = 'You score 2 in end 2.';
     state.subMessage = 'Hammer passes to the rival';
+  } else if (shot === 'challenges') {
+    // Self-check only (not a dossier screenshot): the challenge list.
+    state.mode = 'challenge';
+    state.phase = 'challengeList';
+    state.challengeIndex = 2;
+    state.challengeStars = { 'down-one-last-rock': 3, 'keep-the-hammer': 2, 'steal-two': 1 };
+    state.stones = challengeStones(CHALLENGES[2]);
+    state.message = 'Endgame Challenges';
+    state.subMessage = 'Six preset rescues — pick one and earn your stars';
+  } else if (shot === 'challenge-done') {
+    state.mode = 'challenge';
+    state.phase = 'challengeDone';
+    state.challengeIndex = 0;
+    state.stones = [placed('you', 1014, 350, 0.4), placed('you', 1052, 398, 2.8),
+      placed('you', 812, 448, 2.1), placed('rival', 748, 322, 0.4)];
+    state.challengeStars = { 'down-one-last-rock': 3 };
+    state.challengeResult = evaluateChallenge(CHALLENGES[0], state.stones);
+    state.score = { you: 2, rival: 0 };
+    state.endScores = [{ you: 2, rival: 0 }];
+    state.totalEnds = 1;
+    state.message = 'Down One, Last Rock — Perfect';
+    state.subMessage = state.challengeResult.detail;
+  } else if (shot === 'colourblind') {
+    // Cover position in the blue-stripes / orange-dots palette.
+    applyShot(state, 'cover');
+    state.colourblind = true;
+    setColourblindMode(true);
+    return state;
   }
   return state;
 }

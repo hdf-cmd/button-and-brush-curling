@@ -13,6 +13,13 @@ export class RinkAudio {
     this.sweepGain = null;
     this.slideGain = null;
     this.slideFilter = null;
+    // Ambient music (N toggles it; M still mutes everything).
+    this.musicOn = true;
+    this.musicGain = null;
+    this.musicTimer = null;
+    this.chordIndex = 0;
+    this.nextChordAt = 0;
+    this.nextPluckAt = 0;
   }
 
   ensureContext() {
@@ -36,6 +43,8 @@ export class RinkAudio {
       }
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
+    // First user interaction creates the context — music starts here.
+    if (this.musicOn) this.startMusic();
     return this.ctx;
   }
 
@@ -247,5 +256,114 @@ export class RinkAudio {
       osc.start(t);
       osc.stop(t + 0.6);
     });
+  }
+
+  // ---- ambient music -----------------------------------------------------
+  // A slow pad chord progression with sparse piano-like plucks, all
+  // synthesized, mixed far under the rink sounds so it never competes
+  // with a clack. Chords change every 8 seconds; a scheduler tick keeps
+  // the next chord and pluck queued a little ahead of the clock.
+  static CHORDS = [
+    [110.0, 164.81, 261.63, 329.63], // A minor add9 colour
+    [87.31, 174.61, 261.63, 349.23], // F major
+    [130.81, 196.0, 329.63, 392.0], // C major
+    [98.0, 196.0, 293.66, 392.0], // G major
+  ];
+  static PLUCKS = [440.0, 523.25, 587.33, 659.25, 783.99, 880.0];
+
+  toggleMusic() {
+    this.musicOn = !this.musicOn;
+    if (this.musicOn) {
+      this.ensureContext();
+      this.startMusic();
+    } else {
+      this.stopMusic();
+    }
+    return this.musicOn;
+  }
+
+  startMusic() {
+    if (!this.ctx || this.musicTimer) return;
+    if (!this.musicGain) {
+      this.musicGain = this.ctx.createGain();
+      this.musicGain.gain.value = 0;
+      const warmth = this.ctx.createBiquadFilter();
+      warmth.type = 'lowpass';
+      warmth.frequency.value = 1400;
+      this.musicGain.connect(warmth).connect(this.master);
+    }
+    const t = this.ctx.currentTime;
+    this.musicGain.gain.cancelScheduledValues(t);
+    this.musicGain.gain.linearRampToValueAtTime(0.42, t + 2.5);
+    this.nextChordAt = t + 0.1;
+    this.nextPluckAt = t + 1.6;
+    const tick = () => this.scheduleMusic();
+    tick();
+    this.musicTimer = setInterval(tick, 700);
+  }
+
+  stopMusic() {
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    if (this.ctx && this.musicGain) {
+      const t = this.ctx.currentTime;
+      this.musicGain.gain.cancelScheduledValues(t);
+      this.musicGain.gain.linearRampToValueAtTime(0, t + 0.8);
+    }
+  }
+
+  scheduleMusic() {
+    if (!this.ctx || !this.musicOn) return;
+    const now = this.ctx.currentTime;
+    while (this.nextChordAt < now + 2) {
+      const chord = RinkAudio.CHORDS[this.chordIndex % RinkAudio.CHORDS.length];
+      this.chordIndex++;
+      this.padChord(chord, this.nextChordAt, 8.6);
+      this.nextChordAt += 8;
+    }
+    while (this.nextPluckAt < now + 2) {
+      // Sparse: a note every few seconds, sometimes a soft echo a third up.
+      const notes = RinkAudio.PLUCKS;
+      const freq = notes[Math.floor(Math.random() * notes.length)];
+      this.pluck(freq, this.nextPluckAt);
+      if (Math.random() < 0.3) this.pluck(freq * 1.25, this.nextPluckAt + 0.42, 0.55);
+      this.nextPluckAt += 2.4 + Math.random() * 2.6;
+    }
+  }
+
+  padChord(freqs, at, dur) {
+    const ctx = this.ctx;
+    for (const freq of freqs) {
+      for (const detune of [-4, 4]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        osc.detune.value = detune;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.exponentialRampToValueAtTime(0.016, at + 2.2);
+        gain.gain.setValueAtTime(0.016, at + dur - 2.4);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+        osc.connect(gain).connect(this.musicGain);
+        osc.start(at);
+        osc.stop(at + dur + 0.1);
+      }
+    }
+  }
+
+  pluck(freq, at, level = 1) {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(0.032 * level, at + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 1.9);
+    osc.connect(gain).connect(this.musicGain);
+    osc.start(at);
+    osc.stop(at + 2);
   }
 }

@@ -6,7 +6,7 @@
 // sized by the chosen difficulty.
 
 import { SHEET, makeStone, stepStone, weightToSpeed } from './physics.js';
-import { countStones, distanceToButton } from './scoring.js';
+import { countStones, distanceToButton, isInFreeGuardZone, FGZ_PROTECTED_THROWS } from './scoring.js';
 
 export const DIFFICULTIES = {
   amateur: { label: 'AMATEUR', error: 2.0, sweepSkill: 0.35, blunder: 0.12 },
@@ -141,7 +141,11 @@ export function planRivalShot(state) {
     }
     if (rivalStonesLeft >= 2 || chasing) {
       const guard = guardInFrontOf(yourBest, stones);
-      if (guard) {
+      // Free Guard Zone: peeling a protected guard in the first five
+      // stones is a foul, so the rival freezes instead until it lifts.
+      const fgzProtected = thrown < FGZ_PROTECTED_THROWS
+        && guard && guard.team === 'you' && isInFreeGuardZone(guard);
+      if (guard && !fgzProtected) {
         return shot('peel', 'Peel the guard!', 86, guard.x, guard.y, 4, 0.0035, guard.id);
       }
     }

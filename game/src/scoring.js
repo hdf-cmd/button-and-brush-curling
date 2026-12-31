@@ -52,3 +52,61 @@ export function describeEndResult(result, endNumber) {
   const who = result.team === 'you' ? 'You score' : 'Rival scores';
   return `${who} ${result.points} in end ${endNumber}.`;
 }
+
+// Free Guard Zone (FGZ): for the first five deliveries of an end, an
+// opponent stone sitting between the hog line and the tee line but outside
+// the house may not be removed from that zone. Knocking it out of play —
+// or out of the zone at all, including into the house — is a foul: the
+// moved stone is restored to where it lay and the delivered stone is
+// taken off. From the sixth delivery on, guards may be peeled freely.
+export const FGZ_PROTECTED_THROWS = 5;
+
+export function isInFreeGuardZone(pos) {
+  return pos.x >= SHEET.hogX && pos.x <= SHEET.teeX
+    && Math.hypot(pos.x - SHEET.teeX, pos.y - SHEET.teeY) > SHEET.houseRadius;
+}
+
+// Positions of every live stone before a delivery, for the FGZ ruling.
+export function snapshotStones(stones) {
+  return stones.filter((s) => s.live)
+    .map((s) => ({ id: s.id, team: s.team, x: s.x, y: s.y }));
+}
+
+// Pure ruling: given the pre-delivery snapshot and the settled stones,
+// which protected opponent stones were moved out of the zone?
+// `throwNumber` is 1-based (the delivery just made).
+export function checkFreeGuardViolation({ snapshot, stones, deliveredTeam, throwNumber }) {
+  if (!snapshot || throwNumber > FGZ_PROTECTED_THROWS) {
+    return { violation: false, restored: [] };
+  }
+  const restored = [];
+  for (const before of snapshot) {
+    if (before.team === deliveredTeam) continue; // only opponent stones
+    if (!isInFreeGuardZone(before)) continue; // only zone stones
+    const now = stones.find((s) => s.id === before.id);
+    if (!now) continue;
+    if (!now.live || !isInFreeGuardZone(now)) restored.push(before);
+  }
+  return { violation: restored.length > 0, restored };
+}
+
+// Apply a ruling in place: restored stones go back exactly where they
+// lay, at rest and live; the delivered stone leaves play.
+export function applyFreeGuardRuling(stones, delivered, ruling) {
+  for (const before of ruling.restored) {
+    const stone = stones.find((s) => s.id === before.id);
+    if (!stone) continue;
+    stone.x = before.x;
+    stone.y = before.y;
+    stone.vx = 0;
+    stone.vy = 0;
+    stone.moving = false;
+    stone.live = true;
+  }
+  if (delivered) {
+    delivered.live = false;
+    delivered.moving = false;
+    delivered.vx = 0;
+    delivered.vy = 0;
+  }
+}

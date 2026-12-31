@@ -4,13 +4,36 @@
 [![rank](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 [![reward](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 
-A curling game for the browser, now in its second season on Sheet 3 of the
+A curling game for the browser, now in its third season on Sheet 3 of the
 Button & Brush Curling Club. Call your shot the way a skip does — guard,
 draw around, freeze, take-out — then sweep it home with two sweepers
 working in front of the stone, the crowd rising behind the boards and the
 house camera watching the button. Top-down sheet, real house, draws that
 curl late, sweeping that carries a stone farther and straightens its
 line, and the hammer passing to the team that did not score.
+
+## What's new in v3
+
+- **Endgame Challenges (C on the title screen)** — six preset last-end
+  rescues: down one with the hammer, keep the hammer, steal two, the
+  double clear, guard the button, button or bust. One to three stones
+  each, no rival reply, graded 0–3 stars with retry / next / list.
+  Best stars persist in `localStorage`.
+- **Free Guard Zone rule** — for the first five stones of an end,
+  guards between the hog and tee lines outside the house are
+  protected: knock one out of the zone and it is restored while your
+  delivered stone is removed ("FGZ — stone restored"). From stone six,
+  peel away. The rival skip respects it too and freezes instead of
+  peeling early. The sheet map flags the protected stones.
+- **Ambient music (N)** — a synthesized pad-chord loop with sparse
+  piano-like plucks under the rink sounds, starting on first
+  interaction. **M** still mutes everything.
+- **Colourblind palette (B)** — blue stripes vs orange dots, high
+  contrast, applied to stones, people, scoreboard, house cam and the
+  sheet map, and remembered between visits.
+- **Sheet map** — a whole-sheet inset (top-left) with hog/tee lines,
+  the house, every live stone, and the travelling stone ringed with
+  its line so far.
 
 ## What's new in v2
 
@@ -63,7 +86,9 @@ line, and the hammer passing to the team that did not score.
   carried to the button and a curling stone held straight. The dashed
   projection shows where it finishes from here, sweeping-aware.
 - **V** replays your last shot · **P** pauses · **R** restarts ·
-  **H** shows help · **M** toggles sound.
+  **H** shows help · **M** toggles sound · **N** toggles music ·
+  **B** toggles the colourblind palette · **C** (title screen) opens
+  the Endgame Challenges.
 
 ## Rules in brief
 
@@ -77,6 +102,11 @@ line, and the hammer passing to the team that did not score.
 - A delivered stone that stops short of the far hog line without touching
   another stone is removed (simplified hog-line rule). Stones past the
   back line or off the side lines are out of play.
+- Free Guard Zone: during the first five deliveries of an end, an
+  opponent stone between the hog line and the tee line but outside the
+  house may not be moved out of that zone. If it is, the stone is
+  restored to where it lay and the delivered stone is removed. The
+  rule lifts from the sixth delivery.
 
 ## Run it
 
@@ -91,7 +121,7 @@ or serve `game/` with any static HTTP server and open `game/index.html`.
 Staged demo positions for screenshots: `?shot=cover`, `?shot=aim`,
 `?shot=sweep`, `?shot=score`.
 
-Logic tests (physics, scoring, shot-calling, AI, render smoke):
+Logic tests (physics, scoring, FGZ, challenges, shot-calling, AI, render smoke):
 
 ```sh
 node --test test/logic.test.mjs
@@ -102,7 +132,9 @@ node --test test/logic.test.mjs
 - `game/index.html`, `game/style.css` — page frame
 - `game/src/physics.js` — ice friction, curl, sweeping, collisions,
   full shot preview and sliding projection
-- `game/src/scoring.js` — end scoring, hammer, throwing order
+- `game/src/scoring.js` — end scoring, hammer, throwing order, Free
+  Guard Zone ruling
+- `game/src/challenges.js` — the six Endgame Challenges and star grading
 - `game/src/shots.js` — shot classification, grading, match statistics
 - `game/src/ai.js` — the rival skip: difficulty levels, scoreboard-aware
   strategy, sweep decisions

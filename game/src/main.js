@@ -9,10 +9,14 @@ import {
   SHEET, makeStone, stepAllStones, anyStoneMoving, isOutOfPlay,
   breaksHogRule, weightToSpeed, stoneSpeed,
 } from './physics.js';
-import { countStones, nextHammer, throwingOrder, describeEndResult } from './scoring.js';
+import {
+  countStones, nextHammer, throwingOrder, describeEndResult,
+  snapshotStones, checkFreeGuardViolation, applyFreeGuardRuling,
+} from './scoring.js';
+import { CHALLENGES, challengeStones, evaluateChallenge } from './challenges.js';
 import { planRivalShot, rivalWantsSweep } from './ai.js';
 import { classifyShot, gradeShot, emptyStats, recordShot, SHOT_LABELS } from './shots.js';
-import { drawRink, TEAM_STYLE, DIFFICULTY_LABELS } from './render.js';
+import { drawRink, TEAM_STYLE, DIFFICULTY_LABELS, setColourblindMode } from './render.js';
 import { attachInput } from './input.js';
 import { RinkAudio } from './audio.js';
 import { applyShot } from './staging.js';
@@ -23,8 +27,33 @@ const audio = new RinkAudio();
 
 const DIFFICULTY_ORDER = ['amateur', 'club', 'pro'];
 
+function loadStored(key, fallback) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function storeValue(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Private mode / storage full: stars and palette just won't persist.
+  }
+}
+
 const state = {
-  phase: 'title', // title | aim | aiWait | sliding | endScore | gameOver
+  phase: 'title', // title | challengeList | challengeDone | aim | aiWait | sliding | endScore | gameOver
+  mode: 'match', // match | challenge
+  challengeIndex: 0,
+  challengeStars: loadStored('button-brush-challenge-stars', {}),
+  challengeResult: null,
+  musicOn: true,
+  colourblind: loadStored('button-brush-colourblind', false) === true,
+  fgzSnapshot: null,
+  fgzThrowNumber: 0,
   difficulty: 'club',
   end: 1,
   totalEnds: 4,
@@ -66,6 +95,8 @@ const state = {
   shotStaging: false,
 };
 
+setColourblindMode(state.colourblind);
+
 let mouseHeld = false;
 let spaceHeld = false;
 let lastTime = performance.now();
@@ -75,6 +106,9 @@ function currentTeam() {
 }
 
 function resetMatch() {
+  state.mode = 'match';
+  state.challengeResult = null;
+  state.stonesPerTeam = 6;
   state.end = 1;
   state.score = { you: 0, rival: 0 };
   state.endScores = Array.from({ length: state.totalEnds }, () => null);
@@ -103,9 +137,99 @@ function startEnd() {
   beginTurn();
 }
 
+function openChallengeList() {
+  if (state.mode === 'match') state.matchTotalEnds = state.totalEnds;
+  state.mode = 'challenge';
+  state.phase = 'challengeList';
+  state.currentTeam = null;
+  state.message = 'Endgame Challenges';
+  state.subMessage = 'Six preset rescues — pick one and earn your stars';
+  audio.uiClick();
+}
+
+function startChallenge(index) {
+  const challenge = CHALLENGES[index];
+  state.mode = 'challenge';
+  state.challengeIndex = index;
+  state.challengeResult = null;
+  state.stones = challengeStones(challenge);
+  state.activeStone = null;
+  state.order = Array.from({ length: challenge.playerStones }, () => 'you');
+  state.stonesPerTeam = challenge.playerStones;
+  state.thrownCount = 0;
+  state.end = 1;
+  state.totalEnds = 1;
+  state.endScores = [null];
+  state.hammer = 'you';
+  state.brushTrail = [];
+  state.stoneTrail = [];
+  state.particles = [];
+  state.effects = [];
+  state.sweeping = false;
+  state.endShotLog = [];
+  state.shotCall = '';
+  state.aiPlan = null;
+  state.replay = null;
+  state.trajectory = [];
+  state.showTrajectory = false;
+  state.paused = false;
+  beginTurn();
+}
+
+function backToTitle() {
+  state.mode = 'match';
+  state.phase = 'title';
+  state.stones = [];
+  state.activeStone = null;
+  state.currentTeam = null;
+  state.stonesPerTeam = 6;
+  state.end = 1;
+  state.totalEnds = state.matchTotalEnds || 4;
+  state.endScores = Array.from({ length: state.totalEnds }, () => null);
+  state.score = { you: 0, rival: 0 };
+  state.message = 'Welcome to Sheet 3';
+  state.subMessage = 'Pick a difficulty, then click to start the match — or C for challenges';
+}
+
+function finishChallenge() {
+  const challenge = CHALLENGES[state.challengeIndex];
+  const result = evaluateChallenge(challenge, state.stones);
+  state.challengeResult = result;
+  const best = Math.max(state.challengeStars[challenge.id] || 0, result.stars);
+  if (best !== state.challengeStars[challenge.id]) {
+    state.challengeStars = { ...state.challengeStars, [challenge.id]: best };
+    storeValue('button-brush-challenge-stars', state.challengeStars);
+  }
+  state.phase = 'challengeDone';
+  state.currentTeam = null;
+  state.message = `${challenge.name} — ${result.headline}`;
+  state.subMessage = result.detail;
+  audio.scoreChime(result.success);
+  if (result.stars >= 2) {
+    state.crowdExcitement = 1;
+    audio.cheer(0.8);
+  }
+}
+
 function beginTurn() {
   if (state.thrownCount >= state.order.length) {
-    finishEnd();
+    if (state.mode === 'challenge') finishChallenge();
+    else finishEnd();
+    return;
+  }
+  if (state.mode === 'challenge') {
+    const challenge = CHALLENGES[state.challengeIndex];
+    const count = countStones(state.stones);
+    state.score = {
+      you: count.team === 'you' ? count.points : 0,
+      rival: count.team === 'rival' ? count.points : 0,
+    };
+    state.endScores = [{ ...state.score }];
+    state.currentTeam = 'you';
+    state.phase = 'aim';
+    state.aimAngle = 0;
+    state.message = `${challenge.name} — stone ${state.thrownCount + 1} of ${state.order.length}`;
+    state.subMessage = `${challenge.goalText} · mouse aims, W/S weight, click delivers`;
     return;
   }
   const team = currentTeam();
@@ -132,6 +256,9 @@ function beginTurn() {
 }
 
 function deliver(team, angle, weight, spin, callInfo) {
+  // Free Guard Zone: remember where everything lay before this stone.
+  state.fgzSnapshot = snapshotStones(state.stones);
+  state.fgzThrowNumber = state.thrownCount + 1;
   const stone = makeStone(team, SHEET.hackX, SHEET.centerY);
   const speed = weightToSpeed(weight);
   stone.vx = Math.cos(angle) * speed;
@@ -208,6 +335,30 @@ function spawnParticles(x, y, count, kind, spread = 90) {
 function settleShot() {
   const delivered = state.activeStone;
   let note = '';
+  // Free Guard Zone ruling comes first: a protected opponent guard
+  // knocked out of the zone in the first five stones is restored and
+  // the delivered stone removed, before out-of-play/hog bookkeeping.
+  let fgzFoul = false;
+  if (state.mode === 'match' && delivered && state.pendingShot) {
+    const ruling = checkFreeGuardViolation({
+      snapshot: state.fgzSnapshot,
+      stones: state.stones,
+      deliveredTeam: state.pendingShot.team,
+      throwNumber: state.fgzThrowNumber,
+    });
+    if (ruling.violation) {
+      fgzFoul = true;
+      applyFreeGuardRuling(state.stones, delivered, ruling);
+      note = 'FGZ — stone restored, delivered stone removed.';
+      const restored = ruling.restored[0];
+      state.effects.push({
+        x: restored.x, y: restored.y, life: 1.4, maxLife: 1.4,
+        radius: 52, text: 'FGZ — RESTORED!', scale: 1.15,
+      });
+      audio.scoreChime(false);
+    }
+  }
+  state.fgzSnapshot = null;
   for (const stone of state.stones) {
     if (stone.live && isOutOfPlay(stone)) {
       stone.live = false;
@@ -227,7 +378,7 @@ function settleShot() {
     delivered.removedTarget = Boolean(target && !target.live);
   }
   if (state.pendingShot && delivered) {
-    const made = gradeShot(state.pendingShot.type, delivered, state.stones);
+    const made = !fgzFoul && gradeShot(state.pendingShot.type, delivered, state.stones);
     recordShot(state.stats, state.pendingShot.team, state.pendingShot.type, made, delivered);
     state.endShotLog.push({
       team: state.pendingShot.team, label: state.pendingShot.label, made,
@@ -242,7 +393,7 @@ function settleShot() {
       state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.55);
       audio.cheer(state.pendingShot.team === 'you' ? 0.65 : 0.3);
     }
-    if (!note) {
+    if (!note && !fgzFoul) {
       note = made
         ? `${state.pendingShot.label.charAt(0) + state.pendingShot.label.slice(1).toLowerCase()} — made it.`
         : `${state.pendingShot.label.charAt(0) + state.pendingShot.label.slice(1).toLowerCase()} — not quite.`;
@@ -256,7 +407,7 @@ function settleShot() {
   audio.setSlide(0);
   state.showTrajectory = state.trajectory.length > 2;
   beginTurn();
-  if (note && ['aim', 'aiWait'].includes(state.phase)) state.subMessage = note;
+  if (note && ['aim', 'aiWait', 'challengeDone'].includes(state.phase)) state.subMessage = note;
 }
 
 function finishEnd() {
@@ -294,7 +445,15 @@ function advanceFromPanel() {
     state.showTutorial = false;
     return;
   }
-  if (state.phase === 'title' || state.phase === 'gameOver') {
+  if (state.phase === 'challengeList') {
+    startChallenge(state.challengeIndex);
+  } else if (state.phase === 'challengeDone') {
+    if (state.challengeIndex < CHALLENGES.length - 1) {
+      startChallenge(state.challengeIndex + 1);
+    } else {
+      openChallengeList();
+    }
+  } else if (state.phase === 'title' || state.phase === 'gameOver') {
     resetMatch();
   } else if (state.phase === 'endScore') {
     const tied = state.score.you === state.score.rival;
@@ -433,12 +592,23 @@ attachInput(canvas, {
     const angle = Math.atan2(point.y - SHEET.centerY, Math.max(60, point.x - SHEET.hackX));
     state.aimAngle = Math.max(-0.16, Math.min(0.16, angle));
   },
-  onPress() {
+  onPress(point) {
     audio.ensureContext();
     mouseHeld = true;
     if (state.paused) return;
+    if (state.phase === 'challengeList' && point) {
+      // Rows match drawChallengeList geometry (panel 780x540 centred).
+      const panelY = (SHEET.height - 540) / 2 - 8;
+      const row = Math.floor((point.y - (panelY + 106)) / 62);
+      if (row >= 0 && row < CHALLENGES.length
+        && point.y < panelY + 106 + row * 62 + 54) {
+        startChallenge(row);
+        return;
+      }
+    }
     if (state.phase === 'aim') deliverPlayerStone();
-    else if (['title', 'endScore', 'gameOver'].includes(state.phase)) advanceFromPanel();
+    else if (['title', 'endScore', 'gameOver', 'challengeList', 'challengeDone']
+      .includes(state.phase)) advanceFromPanel();
   },
   onRelease() {
     mouseHeld = false;
@@ -454,10 +624,26 @@ attachInput(canvas, {
       if (down) {
         audio.ensureContext();
         if (!state.paused && state.phase === 'aim') deliverPlayerStone();
-        else if (!state.paused && ['title', 'endScore', 'gameOver'].includes(state.phase)) advanceFromPanel();
+        else if (!state.paused && ['title', 'endScore', 'gameOver', 'challengeDone']
+          .includes(state.phase)) advanceFromPanel();
       }
     }
     if (!down) return;
+    audio.ensureContext();
+    if (code === 'KeyN') {
+      state.musicOn = audio.toggleMusic();
+      state.subMessage = state.musicOn ? 'Music on (N)' : 'Music off (N)';
+      return;
+    }
+    if (code === 'KeyB') {
+      state.colourblind = !state.colourblind;
+      setColourblindMode(state.colourblind);
+      storeValue('button-brush-colourblind', state.colourblind);
+      state.subMessage = state.colourblind
+        ? 'Colours: blue stripes vs orange dots (B)'
+        : 'Colours: red vs gold (B)';
+      return;
+    }
     if (code === 'KeyM') {
       const on = audio.toggle();
       state.subMessage = on ? 'Sound on' : 'Sound off (M)';
@@ -469,16 +655,57 @@ attachInput(canvas, {
     }
     if (code === 'KeyP' || code === 'Escape') {
       if (state.showTutorial) { state.showTutorial = false; return; }
-      if (state.phase !== 'title') {
+      if (code === 'Escape' && ['challengeList', 'challengeDone'].includes(state.phase)) {
+        backToTitle();
+        return;
+      }
+      if (code === 'Escape' && state.mode === 'challenge'
+        && ['aim', 'sliding'].includes(state.phase)) {
+        openChallengeList();
+        return;
+      }
+      if (!['title', 'challengeList', 'challengeDone'].includes(state.phase)) {
         state.paused = !state.paused;
         if (state.paused) { audio.setSweeping(false); audio.setSlide(0); }
       }
       return;
     }
     if (state.paused) return;
-    if (code === 'KeyR' && state.phase !== 'title') {
-      resetMatch();
-      state.message = 'Match restarted — your hammer, end 1';
+    if (code === 'KeyR' && state.phase !== 'title' && state.phase !== 'challengeList') {
+      if (state.mode === 'challenge') {
+        startChallenge(state.challengeIndex);
+      } else {
+        resetMatch();
+        state.message = 'Match restarted — your hammer, end 1';
+      }
+      return;
+    }
+    if (state.phase === 'challengeList') {
+      if (code === 'Escape' || code === 'KeyC') { backToTitle(); return; }
+      if (code === 'ArrowUp' || code === 'KeyW') {
+        state.challengeIndex = (state.challengeIndex + CHALLENGES.length - 1) % CHALLENGES.length;
+        audio.uiClick();
+      }
+      if (code === 'ArrowDown' || code === 'KeyS') {
+        state.challengeIndex = (state.challengeIndex + 1) % CHALLENGES.length;
+        audio.uiClick();
+      }
+      if (code.startsWith('Digit')) {
+        const n = Number(code.slice(5));
+        if (n >= 1 && n <= CHALLENGES.length) startChallenge(n - 1);
+      }
+      if (code === 'Enter') startChallenge(state.challengeIndex);
+      return;
+    }
+    if (state.phase === 'challengeDone') {
+      if (code === 'Enter') advanceFromPanel();
+      if (code === 'KeyL') openChallengeList();
+      if (code === 'Escape' || code === 'KeyT') backToTitle();
+      return;
+    }
+    if (code === 'Escape' && state.mode === 'challenge'
+      && ['aim', 'sliding'].includes(state.phase)) {
+      openChallengeList();
       return;
     }
     if (code === 'KeyV' && state.trajectory.length > 2 && state.phase !== 'sliding') {
@@ -496,6 +723,7 @@ attachInput(canvas, {
       return;
     }
     if (state.phase === 'title') {
+      if (code === 'KeyC') { openChallengeList(); return; }
       if (code === 'KeyA' || code === 'ArrowLeft') cycleDifficulty(-1);
       if (code === 'KeyD' || code === 'ArrowRight') cycleDifficulty(1);
       if (code === 'Digit1') { state.difficulty = 'amateur'; audio.uiClick(); }

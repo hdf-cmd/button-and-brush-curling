@@ -7,10 +7,14 @@ import {
   SHEET, makeStone, stepStone, stepAllStones, anyStoneMoving,
   isOutOfPlay, breaksHogRule, weightToSpeed, previewShot, projectSlidingStone,
 } from '../game/src/physics.js';
-import { countStones, nextHammer, throwingOrder, distanceToButton } from '../game/src/scoring.js';
+import {
+  countStones, nextHammer, throwingOrder, distanceToButton,
+  isInFreeGuardZone, snapshotStones, checkFreeGuardViolation, applyFreeGuardRuling,
+} from '../game/src/scoring.js';
+import { CHALLENGES, challengeStones, evaluateChallenge } from '../game/src/challenges.js';
 import { classifyShot, gradeShot, emptyStats, recordShot, hitRate } from '../game/src/shots.js';
 import { planRivalShot, rivalWantsSweep, DIFFICULTIES } from '../game/src/ai.js';
-import { drawRink } from '../game/src/render.js';
+import { drawRink, TEAM_STYLE, setColourblindMode } from '../game/src/render.js';
 import { applyShot } from '../game/src/staging.js';
 
 function thrown(weight, spin = 1, angle = 0, sweeping = false) {
@@ -242,4 +246,173 @@ test('every staged screenshot state renders without error', () => {
   over.score = { you: 5, rival: 3 };
   over.paused = true;
   drawRink(fakeCtx(), over, 999);
+});
+
+test('FGZ zone geometry: hog-to-tee, outside the house only', () => {
+  assert.equal(isInFreeGuardZone({ x: 750, y: 355 }), true); // centre guard
+  assert.equal(isInFreeGuardZone({ x: 628, y: 355 }), true); // on the hog line
+  assert.equal(isInFreeGuardZone({ x: 600, y: 355 }), false); // short of hog
+  assert.equal(isInFreeGuardZone({ x: 1018, y: 355 }), false); // on the button
+  assert.equal(isInFreeGuardZone({ x: 950, y: 355 }), false); // inside house edge
+  assert.equal(isInFreeGuardZone({ x: 900, y: 355 }), true); // just outside house
+  assert.equal(isInFreeGuardZone({ x: 1050, y: 200 }), false); // past tee line
+});
+
+test('FGZ foul restores the guard and removes the delivered stone', () => {
+  const guard = makeStone('rival', 750, 340);
+  const delivered = makeStone('you', 760, 430);
+  const stones = [guard, delivered];
+  const snapshot = snapshotStones([guard]);
+  guard.x = 1150; guard.y = 200; guard.live = false; // peeled out
+  const ruling = checkFreeGuardViolation({
+    snapshot, stones, deliveredTeam: 'you', throwNumber: 3,
+  });
+  assert.equal(ruling.violation, true);
+  assert.equal(ruling.restored.length, 1);
+  applyFreeGuardRuling(stones, delivered, ruling);
+  assert.equal(guard.live, true);
+  assert.equal(guard.x, 750);
+  assert.equal(guard.y, 340);
+  assert.equal(delivered.live, false);
+});
+
+test('FGZ: moved within zone is legal, into the house is a foul, sixth stone is free', () => {
+  const guard = makeStone('rival', 750, 340);
+  const snapshot = snapshotStones([guard]);
+  guard.x = 820; guard.y = 380; // nudged, still in the zone
+  assert.equal(checkFreeGuardViolation({
+    snapshot, stones: [guard], deliveredTeam: 'you', throwNumber: 2,
+  }).violation, false);
+  guard.x = 960; guard.y = 355; // tapped into the house: out of the zone
+  assert.equal(checkFreeGuardViolation({
+    snapshot, stones: [guard], deliveredTeam: 'you', throwNumber: 2,
+  }).violation, true);
+  guard.live = false; // peeled clean out...
+  assert.equal(checkFreeGuardViolation({
+    snapshot, stones: [guard], deliveredTeam: 'you', throwNumber: 6,
+  }).violation, false); // ...but from stone six the rule has lifted
+  // Your own guard is never protected against yourself.
+  const own = makeStone('you', 750, 340);
+  const ownSnap = snapshotStones([own]);
+  own.live = false;
+  assert.equal(checkFreeGuardViolation({
+    snapshot: ownSnap, stones: [own], deliveredTeam: 'you', throwNumber: 1,
+  }).violation, false);
+});
+
+test('AI will not peel a protected FGZ guard early, but will later', () => {
+  const position = () => [
+    makeStone('you', SHEET.teeX, SHEET.teeY), // you counting
+    makeStone('you', 800, SHEET.centerY), // your centre guard, in the FGZ
+  ];
+  for (let i = 0; i < 12; i++) {
+    const early = aiState({ stones: position(), thrownCount: 2 });
+    assert.notEqual(planRivalShot(early).type, 'peel');
+  }
+  const late = aiState({ stones: position(), thrownCount: 6 });
+  assert.equal(planRivalShot(late).type, 'peel');
+});
+
+test('six challenges are well-formed preset positions', () => {
+  assert.equal(CHALLENGES.length, 6);
+  const ids = new Set(CHALLENGES.map((c) => c.id));
+  assert.equal(ids.size, 6);
+  for (const ch of CHALLENGES) {
+    assert.ok(ch.playerStones >= 1 && ch.playerStones <= 3, ch.id);
+    assert.ok(ch.stones.length >= 3, ch.id);
+    for (const s of ch.stones) {
+      assert.ok(s.x > SHEET.hogX && s.x < SHEET.backX, `${ch.id} x`);
+      assert.ok(s.y > SHEET.iceTop + 34 && s.y < SHEET.iceBottom - 34, `${ch.id} y`);
+    }
+    // Untouched, no challenge is already won at three stars.
+    assert.ok(evaluateChallenge(ch, challengeStones(ch)).stars < 3, ch.id);
+  }
+});
+
+test('challenge stars: score, deny, clear and closest goals', () => {
+  const byId = (id) => CHALLENGES.find((c) => c.id === id);
+  const at = (team, x, y) => makeStone(team, x, y);
+
+  // Down one: drawing shot scores 1 (one star); removing the rival
+  // stone so two of yours count close is three.
+  const downOne = byId('down-one-last-rock');
+  assert.equal(evaluateChallenge(downOne, [
+    at('rival', 1004, 340), at('you', 1016, 352), at('you', 1052, 398),
+  ]).stars, 1);
+  assert.equal(evaluateChallenge(downOne, [
+    at('you', 1014, 350), at('you', 1052, 398),
+  ]).stars, 3);
+  assert.equal(evaluateChallenge(downOne, challengeStones(downOne)).stars, 0);
+
+  // Keep the hammer: blank is one star, scoring two is three.
+  const keep = byId('keep-the-hammer');
+  assert.equal(evaluateChallenge(keep, [at('you', 978, 392), at('rival', 1078, 404)]).stars, 2);
+  assert.equal(evaluateChallenge(keep, []).stars, 1);
+  assert.equal(evaluateChallenge(keep, [at('rival', 1036, 330)]).stars, 0);
+  assert.equal(evaluateChallenge(keep, [
+    at('you', 1012, 350), at('you', 1050, 392), at('rival', 1078, 404),
+  ]).stars, 3);
+
+  // Double clear: one rival left is one star, both gone plus counting is three.
+  const dbl = byId('double-clear');
+  assert.equal(evaluateChallenge(dbl, [at('rival', 1050, 360), at('you', 940, 300)]).stars, 1);
+  assert.equal(evaluateChallenge(dbl, [at('you', 940, 300)]).stars, 3);
+  assert.equal(evaluateChallenge(dbl, challengeStones(dbl)).stars, 0);
+
+  // Button or bust: closer wins, very close is three stars.
+  const bust = byId('button-or-bust');
+  assert.equal(evaluateChallenge(bust, [
+    at('rival', 1040, 330), at('you', 1032, 368),
+  ]).stars, 1);
+  assert.equal(evaluateChallenge(bust, [
+    at('rival', 1026, 344), at('you', 1021, 352),
+  ]).stars, 3);
+
+  // Guard the button: three stars needs two counting plus a front guard.
+  const guard = byId('guard-the-button');
+  assert.equal(evaluateChallenge(guard, [
+    at('you', 1012, 350), at('you', 1058, 330), at('rival', 1064, 392),
+  ]).stars, 2);
+  assert.equal(evaluateChallenge(guard, [
+    at('you', 1012, 350), at('you', 1058, 330),
+    at('you', 790, 345), at('rival', 1064, 392),
+  ]).stars, 3);
+});
+
+test('colourblind palette switches handles and patterns, then restores', () => {
+  setColourblindMode(true);
+  assert.equal(TEAM_STYLE.you.pattern, 'stripes');
+  assert.equal(TEAM_STYLE.rival.pattern, 'dots');
+  assert.notEqual(TEAM_STYLE.you.handle, TEAM_STYLE.rival.handle);
+  setColourblindMode(false);
+  assert.equal(TEAM_STYLE.you.pattern, null);
+  assert.equal(TEAM_STYLE.you.handle, '#c62828');
+});
+
+test('challenge list, challenge done and colourblind states render', () => {
+  const list = baseState();
+  list.mode = 'challenge';
+  list.phase = 'challengeList';
+  list.challengeIndex = 2;
+  list.challengeStars = { 'down-one-last-rock': 3, 'steal-two': 1 };
+  list.musicOn = true;
+  drawRink(fakeCtx(), list, 999);
+
+  const done = baseState();
+  done.mode = 'challenge';
+  done.phase = 'challengeDone';
+  done.challengeIndex = 0;
+  done.challengeStars = { 'down-one-last-rock': 2 };
+  done.challengeResult = evaluateChallenge(CHALLENGES[0], [
+    makeStone('you', 1016, 352), makeStone('you', 1052, 398),
+  ]);
+  done.stones = challengeStones(CHALLENGES[0]);
+  drawRink(fakeCtx(), done, 999);
+
+  setColourblindMode(true);
+  const cb = baseState();
+  applyShot(cb, 'cover');
+  cb.colourblind = true;
+  drawRink(fakeCtx(), cb, 999);
+  setColourblindMode(false);
 });
