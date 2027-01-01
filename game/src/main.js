@@ -1,9 +1,13 @@
 // main.js — Button & Brush: match flow. Ends against the rival skip at a
 // chosen difficulty and length (4 or 8 ends, extra end if tied),
 // alternating stones, hammer to the team that did not score, sweeping
-// while a stone slides, every shot called, graded and logged. Physics,
-// scoring, AI, shot-calling, rendering, people, input and audio each live
-// in their own module; this file only runs the match.
+// while a stone slides, every shot called, graded and logged. Around
+// the match sit the Sheet 3 Championship ladder, the seeded Daily Draw,
+// endgame challenges, a three-step hands-on tutorial, an attract-mode
+// demo on the title screen, and slow-motion close-up replays of big
+// hits. Physics, scoring, AI, shot-calling, rendering, people, input,
+// audio and each mode's rules live in their own module; this file only
+// runs the flow between them.
 
 import {
   SHEET, makeStone, stepAllStones, anyStoneMoving, isOutOfPlay,
@@ -20,6 +24,20 @@ import { drawRink, TEAM_STYLE, DIFFICULTY_LABELS, setColourblindMode } from './r
 import { attachInput } from './input.js';
 import { RinkAudio } from './audio.js';
 import { applyShot } from './staging.js';
+import {
+  sanitizeTournament, currentOpponent, recordTournamentResult, tournamentHeadline,
+} from './tournament.js';
+import {
+  dailyChallenge, dailyStones, dailyStreak, recordDailyResult,
+} from './daily.js';
+import {
+  createDemoState, demoShotAt, demoSweepingAt, shouldStartDemo, DEMO_BETWEEN_MS,
+} from './demo.js';
+import {
+  createReplayRecorder, beginRecording, recordReplayFrame, recordReplayImpact,
+  shouldReplay, buildSlowMoReplay, replayClock,
+} from './replay.js';
+import { createTutorial, tutorialEvent } from './tutorial.js';
 
 const canvas = document.getElementById('rink');
 const ctx = canvas.getContext('2d');
@@ -45,11 +63,25 @@ function storeValue(key, value) {
 }
 
 const state = {
-  phase: 'title', // title | challengeList | challengeDone | aim | aiWait | sliding | endScore | gameOver
-  mode: 'match', // match | challenge
+  // title | challengeList | challengeDone | aim | aiWait | sliding |
+  // replay | endScore | gameOver | tutorialDone
+  phase: 'title',
+  mode: 'match', // match | challenge | tournament | daily | tutorial | demo
   challengeIndex: 0,
   challengeStars: loadStored('button-brush-challenge-stars', {}),
   challengeResult: null,
+  tournament: sanitizeTournament(loadStored('button-brush-tournament', null)),
+  tournamentRecorded: false,
+  daily: dailyChallenge(),
+  dailyResults: loadStored('button-brush-daily-results', {}),
+  dailyStreakCount: 0,
+  tutorial: null,
+  tutorialSweptSeconds: 0,
+  demo: createDemoState(),
+  titleIdleMs: 0,
+  slowMo: null,
+  replayRecorder: createReplayRecorder(),
+  pendingAfterReplay: null,
   musicOn: true,
   colourblind: loadStored('button-brush-colourblind', false) === true,
   fgzSnapshot: null,
@@ -95,7 +127,10 @@ const state = {
   shotStaging: false,
 };
 
+state.dailyStreakCount = dailyStreak(state.dailyResults, state.daily.dateKey);
 setColourblindMode(state.colourblind);
+// Exposed for headless flow checks (title -> demo -> match -> delivery).
+window.__buttonBrush = state;
 
 let mouseHeld = false;
 let spaceHeld = false;
@@ -105,9 +140,12 @@ function currentTeam() {
   return state.order[state.thrownCount];
 }
 
-function resetMatch() {
-  state.mode = 'match';
+function resetMatch(mode = 'match') {
+  state.mode = mode;
   state.challengeResult = null;
+  state.tournamentRecorded = false;
+  state.slowMo = null;
+  state.pendingAfterReplay = null;
   state.stonesPerTeam = 6;
   state.end = 1;
   state.score = { you: 0, rival: 0 };
@@ -119,6 +157,153 @@ function resetMatch() {
   state.replay = null;
   state.paused = false;
   startEnd();
+}
+
+// Championship match against the ladder's current rung: the rung sets
+// difficulty and match length, the result banks season points and
+// moves you up or down (see tournament.js).
+function startTournamentMatch() {
+  const opponent = currentOpponent(state.tournament);
+  if (state.mode === 'match') state.matchTotalEnds = state.totalEnds;
+  state.difficulty = opponent.difficulty;
+  state.totalEnds = opponent.ends;
+  resetMatch('tournament');
+  state.message = `Championship — you vs the ${opponent.name}`;
+  state.subMessage = `${opponent.blurb} · ${opponent.ends} ends · win banks ${opponent.winPoints} pts + margin`;
+  audio.uiClick();
+}
+
+// Today's seeded rescue (daily.js): same position for every player,
+// best stars and the day streak persist.
+function startDaily() {
+  if (state.mode === 'match') state.matchTotalEnds = state.totalEnds;
+  state.daily = dailyChallenge();
+  state.mode = 'daily';
+  state.challengeResult = null;
+  state.slowMo = null;
+  state.stones = dailyStones(state.daily);
+  state.activeStone = null;
+  state.order = Array.from({ length: state.daily.playerStones }, () => 'you');
+  state.stonesPerTeam = state.daily.playerStones;
+  state.thrownCount = 0;
+  state.end = 1;
+  state.totalEnds = 1;
+  state.endScores = [null];
+  state.hammer = 'you';
+  state.brushTrail = [];
+  state.stoneTrail = [];
+  state.particles = [];
+  state.effects = [];
+  state.sweeping = false;
+  state.endShotLog = [];
+  state.shotCall = '';
+  state.aiPlan = null;
+  state.replay = null;
+  state.trajectory = [];
+  state.showTrajectory = false;
+  state.paused = false;
+  beginTurn();
+  audio.uiClick();
+}
+
+// Three hands-on steps on a live sheet: draw around the gold guard.
+// Weight starts light (46) so step two's change is a real adjustment
+// toward draw weight, not a nudge.
+function startTutorial() {
+  if (state.mode === 'match') state.matchTotalEnds = state.totalEnds;
+  state.mode = 'tutorial';
+  state.challengeResult = null;
+  state.slowMo = null;
+  state.stones = [
+    makeStone('rival', 758, 300), // the guard to draw around
+    makeStone('rival', 1090, 326), // rival stone at the back
+    makeStone('rival', 978, 408), // rival stone front-low in the house
+    makeStone('you', 968, 302), // your stone top of the house
+    makeStone('you', 820, 452), // your corner guard, already placed
+  ];
+  state.activeStone = null;
+  state.order = ['you'];
+  state.stonesPerTeam = 1;
+  state.thrownCount = 0;
+  state.end = 1;
+  state.totalEnds = 1;
+  state.endScores = [null];
+  state.score = { you: 0, rival: 0 };
+  state.hammer = 'you';
+  state.aimAngle = 0;
+  state.weight = 46;
+  state.spin = 1;
+  state.currentTeam = 'you';
+  state.phase = 'aim';
+  state.brushTrail = [];
+  state.stoneTrail = [];
+  state.particles = [];
+  state.effects = [];
+  state.sweeping = false;
+  state.endShotLog = [];
+  state.shotCall = '';
+  state.aiPlan = null;
+  state.replay = null;
+  state.trajectory = [];
+  state.showTrajectory = false;
+  state.paused = false;
+  state.tutorial = createTutorial(0, state.weight);
+  state.tutorialSweptSeconds = 0;
+  state.message = 'Learn to curl — step 1 of 3: AIM';
+  state.subMessage = state.tutorial.message;
+  audio.uiClick();
+}
+
+// Attract mode: the sheet plays a scripted sequence through the real
+// physics (demo.js). Any input exits back to the title.
+function startDemo() {
+  state.mode = 'demo';
+  state.demo = createDemoState();
+  state.demo.active = true;
+  state.demo.phase = 'between';
+  state.demo.timerMs = 500;
+  state.stones = [];
+  state.activeStone = null;
+  state.currentTeam = null;
+  state.stonesPerTeam = 6;
+  state.end = 1;
+  state.totalEnds = 4;
+  state.endScores = [null, null, null, null];
+  state.score = { you: 0, rival: 0 };
+  state.hammer = 'you';
+  state.order = throwingOrder('you', 6);
+  state.thrownCount = 0;
+  state.brushTrail = [];
+  state.stoneTrail = [];
+  state.particles = [];
+  state.effects = [];
+  state.sweeping = false;
+  state.shotCall = '';
+  state.slowMo = null;
+  state.phase = 'aim'; // thrower posed at the hack while the demo sets up
+  state.currentTeam = demoShotAt(0).team;
+  state.message = 'Attract demo — watch a guard, a draw and a take-out';
+  state.subMessage = 'Press any key or click to play';
+}
+
+function exitDemo() {
+  state.demo.active = false;
+  backToTitle();
+}
+
+function deliverDemoShot() {
+  const shot = demoShotAt(state.demo.shotIndex);
+  state.demo.phase = 'delivering';
+  state.demo.caption = shot.caption;
+  state.weight = shot.weight;
+  state.spin = shot.spin;
+  state.aimAngle = shot.angle;
+  deliver(shot.team, shot.angle, shot.weight, shot.spin, {
+    type: 'draw', label: shot.call, targetId: null,
+  });
+  state.demo.releaseAtMs = performance.now();
+  state.message = shot.caption;
+  state.subMessage = 'Attract demo — press any key or click to play';
 }
 
 function startEnd() {
@@ -179,6 +364,12 @@ function startChallenge(index) {
 function backToTitle() {
   state.mode = 'match';
   state.phase = 'title';
+  state.demo.active = false;
+  state.tutorial = null;
+  state.slowMo = null;
+  state.pendingAfterReplay = null;
+  state.titleIdleMs = 0;
+  state.daily = dailyChallenge();
   state.stones = [];
   state.activeStone = null;
   state.currentTeam = null;
@@ -187,18 +378,28 @@ function backToTitle() {
   state.totalEnds = state.matchTotalEnds || 4;
   state.endScores = Array.from({ length: state.totalEnds }, () => null);
   state.score = { you: 0, rival: 0 };
+  state.sweeping = false;
+  state.shotCall = '';
   state.message = 'Welcome to Sheet 3';
-  state.subMessage = 'Pick a difficulty, then click to start the match — or C for challenges';
+  state.subMessage = 'Click to play · U championship · Y daily draw · T learn · C challenges';
 }
 
 function finishChallenge() {
-  const challenge = CHALLENGES[state.challengeIndex];
+  const isDaily = state.mode === 'daily';
+  const challenge = isDaily ? state.daily : CHALLENGES[state.challengeIndex];
   const result = evaluateChallenge(challenge, state.stones);
   state.challengeResult = result;
-  const best = Math.max(state.challengeStars[challenge.id] || 0, result.stars);
-  if (best !== state.challengeStars[challenge.id]) {
-    state.challengeStars = { ...state.challengeStars, [challenge.id]: best };
-    storeValue('button-brush-challenge-stars', state.challengeStars);
+  if (isDaily) {
+    state.dailyResults = recordDailyResult(
+      state.dailyResults, challenge.dateKey, result.stars);
+    storeValue('button-brush-daily-results', state.dailyResults);
+    state.dailyStreakCount = dailyStreak(state.dailyResults, challenge.dateKey);
+  } else {
+    const best = Math.max(state.challengeStars[challenge.id] || 0, result.stars);
+    if (best !== state.challengeStars[challenge.id]) {
+      state.challengeStars = { ...state.challengeStars, [challenge.id]: best };
+      storeValue('button-brush-challenge-stars', state.challengeStars);
+    }
   }
   state.phase = 'challengeDone';
   state.currentTeam = null;
@@ -213,12 +414,13 @@ function finishChallenge() {
 
 function beginTurn() {
   if (state.thrownCount >= state.order.length) {
-    if (state.mode === 'challenge') finishChallenge();
+    if (state.mode === 'challenge' || state.mode === 'daily') finishChallenge();
     else finishEnd();
     return;
   }
-  if (state.mode === 'challenge') {
-    const challenge = CHALLENGES[state.challengeIndex];
+  if (state.mode === 'challenge' || state.mode === 'daily') {
+    const challenge = state.mode === 'daily'
+      ? state.daily : CHALLENGES[state.challengeIndex];
     const count = countStones(state.stones);
     state.score = {
       you: count.team === 'you' ? count.points : 0,
@@ -280,6 +482,13 @@ function deliver(team, angle, weight, spin, callInfo) {
   state.lastShotTeam = team;
   state.lastShotSpin = spin;
   state.stoneTrail = [];
+  state.slowMo = null;
+  beginRecording(state.replayRecorder, performance.now());
+  if (state.mode === 'tutorial' && state.tutorial) {
+    tutorialEvent(state.tutorial, { type: 'delivered' });
+    state.tutorialSweptSeconds = 0;
+    state.message = 'Learn to curl — step 3 of 3: SWEEP';
+  }
   audio.release();
 }
 
@@ -293,8 +502,13 @@ function deliverPlayerStone() {
     label: call.label,
     targetId: call.preview.contactStone ? call.preview.contactStone.id : null,
   });
-  state.message = `${call.label.charAt(0) + call.label.slice(1).toLowerCase()} away — hold mouse / Space to sweep!`;
-  state.subMessage = 'Sweeping carries it farther and straightens the curl';
+  if (state.mode === 'tutorial' && state.tutorial) {
+    state.message = 'Learn to curl — step 3 of 3: SWEEP';
+    state.subMessage = state.tutorial.message;
+  } else {
+    state.message = `${call.label.charAt(0) + call.label.slice(1).toLowerCase()} away — hold mouse / Space to sweep!`;
+    state.subMessage = 'Sweeping carries it farther and straightens the curl';
+  }
 }
 
 function deliverRivalStone() {
@@ -399,6 +613,7 @@ function settleShot() {
         : `${state.pendingShot.label.charAt(0) + state.pendingShot.label.slice(1).toLowerCase()} — not quite.`;
     }
   }
+  const shotLabel = state.pendingShot ? state.pendingShot.label : state.shotCall;
   state.pendingShot = null;
   state.aiPlan = null;
   state.activeStone = null;
@@ -406,8 +621,91 @@ function settleShot() {
   audio.setSweeping(false);
   audio.setSlide(0);
   state.showTrajectory = state.trajectory.length > 2;
+  // A heavy impact earns the slow-motion close-up before the next
+  // turn: the match pauses on the replay, then resumes exactly where
+  // it would have, note and all. Demo and tutorial never interrupt.
+  if (!state.shotStaging
+    && ['match', 'tournament', 'challenge', 'daily'].includes(state.mode)
+    && shouldReplay(state.replayRecorder)) {
+    state.slowMo = buildSlowMoReplay(
+      state.replayRecorder, performance.now(), shotLabel);
+    if (state.slowMo) {
+      state.pendingAfterReplay = note;
+      state.phase = 'replay';
+      state.message = `Slow-mo replay — ${shotLabel.toLowerCase()}`;
+      state.subMessage = 'Quarter-speed close-up · any key skips';
+      return;
+    }
+  }
   beginTurn();
   if (note && ['aim', 'aiWait', 'challengeDone'].includes(state.phase)) state.subMessage = note;
+}
+
+function finishSlowMoReplay() {
+  const note = state.pendingAfterReplay;
+  state.slowMo = null;
+  state.pendingAfterReplay = null;
+  beginTurn();
+  if (note && ['aim', 'aiWait', 'challengeDone'].includes(state.phase)) {
+    state.subMessage = note;
+  }
+}
+
+// Demo deliveries settle without scoring: clear dead stones, pause a
+// beat, throw the next scripted shot; after the last one, reset the
+// sheet and loop the attract sequence.
+function settleDemoShot() {
+  for (const stone of state.stones) {
+    if (stone.live && (isOutOfPlay(stone) || breaksHogRule(stone))) {
+      stone.live = false;
+    }
+  }
+  state.activeStone = null;
+  state.sweeping = false;
+  audio.setSweeping(false);
+  audio.setSlide(0);
+  state.showTrajectory = state.trajectory.length > 2;
+  state.demo.shotIndex += 1;
+  if (state.demo.shotIndex >= 4) {
+    state.demo.shotIndex = 0;
+    state.stones = [];
+    state.thrownCount = 0;
+    state.trajectory = [];
+    state.showTrajectory = false;
+    state.brushTrail = [];
+    state.stoneTrail = [];
+  }
+  state.demo.phase = 'between';
+  state.demo.timerMs = DEMO_BETWEEN_MS;
+  state.phase = 'aim';
+  state.currentTeam = demoShotAt(state.demo.shotIndex).team;
+  state.aimAngle = demoShotAt(state.demo.shotIndex).angle;
+  state.message = 'Attract demo — next shot coming up';
+  state.subMessage = 'Press any key or click to play';
+}
+
+function settleTutorialShot() {
+  for (const stone of state.stones) {
+    if (stone.live && isOutOfPlay(stone)) stone.live = false;
+  }
+  state.activeStone = null;
+  state.sweeping = false;
+  audio.setSweeping(false);
+  audio.setSlide(0);
+  state.showTrajectory = state.trajectory.length > 2;
+  if (state.tutorial) tutorialEvent(state.tutorial, { type: 'settled' });
+  const count = countStones(state.stones);
+  state.score = {
+    you: count.team === 'you' ? count.points : 0,
+    rival: count.team === 'rival' ? count.points : 0,
+  };
+  state.endScores = [{ ...state.score }];
+  state.phase = 'tutorialDone';
+  state.currentTeam = null;
+  state.message = 'Lesson complete — aim, weight, sweep';
+  state.subMessage = state.tutorial ? state.tutorial.message : '';
+  audio.scoreChime(true);
+  state.crowdExcitement = Math.max(state.crowdExcitement, 0.6);
 }
 
 function finishEnd() {
@@ -448,19 +746,36 @@ function advanceFromPanel() {
   if (state.phase === 'challengeList') {
     startChallenge(state.challengeIndex);
   } else if (state.phase === 'challengeDone') {
-    if (state.challengeIndex < CHALLENGES.length - 1) {
+    if (state.mode === 'daily') {
+      startTournamentMatch();
+    } else if (state.challengeIndex < CHALLENGES.length - 1) {
       startChallenge(state.challengeIndex + 1);
     } else {
       openChallengeList();
     }
-  } else if (state.phase === 'title' || state.phase === 'gameOver') {
+  } else if (state.phase === 'tutorialDone') {
     resetMatch();
+  } else if (state.phase === 'title') {
+    resetMatch();
+  } else if (state.phase === 'gameOver') {
+    if (state.mode === 'tournament') startTournamentMatch();
+    else resetMatch();
   } else if (state.phase === 'endScore') {
     const tied = state.score.you === state.score.rival;
     if (state.end >= state.totalEnds && !tied) {
       state.phase = 'gameOver';
-      state.message = 'Match complete';
-      state.subMessage = 'Good curling';
+      if (state.mode === 'tournament' && !state.tournamentRecorded) {
+        state.tournamentRecorded = true;
+        state.tournament = recordTournamentResult(
+          state.tournament, state.score.you, state.score.rival);
+        storeValue('button-brush-tournament', state.tournament);
+        state.message = tournamentHeadline(state.tournament);
+        state.subMessage = `Season ${state.tournament.points} pts`
+          + ` · next: ${currentOpponent(state.tournament).name} · Esc title`;
+      } else {
+        state.message = 'Match complete';
+        state.subMessage = 'Good curling';
+      }
       if (state.score.you > state.score.rival) {
         state.crowdExcitement = 1;
         audio.cheer(1);
@@ -493,6 +808,24 @@ function update(dt) {
 
   if (state.shotStaging || state.paused) return;
 
+  // Attract mode: a still title screen starts demoing itself.
+  if (state.phase === 'title') {
+    state.titleIdleMs += dt * 1000;
+    if (shouldStartDemo({
+      phase: state.phase, idleMs: state.titleIdleMs, staging: state.shotStaging,
+    })) startDemo();
+    return;
+  }
+  if (state.mode === 'demo' && state.demo.phase === 'between') {
+    state.demo.timerMs -= dt * 1000;
+    if (state.demo.timerMs <= 0) deliverDemoShot();
+    return;
+  }
+  if (state.phase === 'replay' && state.slowMo) {
+    if (replayClock(state.slowMo, performance.now()).done) finishSlowMoReplay();
+    return;
+  }
+
   if (state.phase === 'aiWait') {
     state.aiTimer -= dt;
     if (state.aiTimer <= 0) deliverRivalStone();
@@ -504,7 +837,22 @@ function update(dt) {
   const playerSweeping = active && active.team === 'you' && (mouseHeld || spaceHeld);
   const rivalSweeping = active && active.team === 'rival' && active.moving
     && rivalWantsSweep(active, state);
-  state.sweeping = Boolean(active && active.moving && (playerSweeping || rivalSweeping));
+  const demoSweeping = state.mode === 'demo' && active && active.moving
+    && demoSweepingAt(demoShotAt(state.demo.shotIndex),
+      (performance.now() - state.demo.releaseAtMs) / 1000);
+  state.sweeping = Boolean(active && active.moving
+    && (playerSweeping || rivalSweeping || demoSweeping));
+  if (state.mode === 'tutorial' && state.tutorial && state.sweeping) {
+    state.tutorialSweptSeconds += dt;
+    if (tutorialEvent(state.tutorial,
+      { type: 'sweep', seconds: state.tutorialSweptSeconds })) {
+      audio.scoreChime(true);
+      state.subMessage = state.tutorial.message;
+    }
+  }
+  if (active) {
+    recordReplayFrame(state.replayRecorder, state.stones, active.id, performance.now());
+  }
   const speed = active ? stoneSpeed(active) : 0;
   audio.setSweeping(state.sweeping, Math.min(1, speed / 320));
   audio.setSlide(active && active.moving ? Math.min(1, speed / 460) : 0);
@@ -543,6 +891,7 @@ function update(dt) {
   for (let i = 0; i < steps; i++) {
     const impacts = stepAllStones(state.stones, subDt, state.sweeping ? active.id : -1);
     for (const impact of impacts) {
+      recordReplayImpact(state.replayRecorder, impact, performance.now());
       audio.clack(impact.strength);
       spawnParticles(impact.x, impact.y,
         Math.min(26, 6 + Math.round(impact.strength / 14)), 'chip', 120);
@@ -565,7 +914,11 @@ function update(dt) {
 
   if (!anyStoneMoving(state.stones)) {
     state.settleTimer += dt;
-    if (state.settleTimer > 0.55) settleShot();
+    if (state.settleTimer > 0.55) {
+      if (state.mode === 'demo') settleDemoShot();
+      else if (state.mode === 'tutorial') settleTutorialShot();
+      else settleShot();
+    }
   } else {
     state.settleTimer = 0;
   }
@@ -586,14 +939,42 @@ function cycleDifficulty(dir) {
   audio.uiClick();
 }
 
+// Any real input wakes the title screen and ends attract mode; the
+// waking input itself is consumed so a click meant to stop the demo
+// does not also start a match.
+function wakeFromDemo() {
+  state.titleIdleMs = 0;
+  if (state.mode === 'demo') {
+    exitDemo();
+    return true;
+  }
+  return false;
+}
+
+function tutorialControlEvent(event) {
+  if (state.mode !== 'tutorial' || !state.tutorial) return;
+  if (tutorialEvent(state.tutorial, event)) {
+    audio.scoreChime(true);
+    const step = state.tutorial.step;
+    state.message = state.tutorial.finished
+      ? 'Lesson complete'
+      : `Learn to curl — step ${step + 1} of 3: ${['AIM', 'WEIGHT', 'SWEEP'][step]}`;
+    state.subMessage = state.tutorial.message;
+  }
+}
+
 attachInput(canvas, {
   onAim(point) {
+    if (wakeFromDemo()) return;
     if (state.phase !== 'aim' || state.paused) return;
     const angle = Math.atan2(point.y - SHEET.centerY, Math.max(60, point.x - SHEET.hackX));
     state.aimAngle = Math.max(-0.16, Math.min(0.16, angle));
+    tutorialControlEvent({ type: 'aim', angle: state.aimAngle, weight: state.weight });
   },
   onPress(point) {
     audio.ensureContext();
+    if (wakeFromDemo()) { mouseHeld = false; return; }
+    if (state.phase === 'replay') { finishSlowMoReplay(); mouseHeld = false; return; }
     mouseHeld = true;
     if (state.paused) return;
     if (state.phase === 'challengeList' && point) {
@@ -606,26 +987,36 @@ attachInput(canvas, {
         return;
       }
     }
-    if (state.phase === 'aim') deliverPlayerStone();
-    else if (['title', 'endScore', 'gameOver', 'challengeList', 'challengeDone']
-      .includes(state.phase)) advanceFromPanel();
+    if (state.phase === 'aim' && state.mode !== 'demo') deliverPlayerStone();
+    else if (['title', 'endScore', 'gameOver', 'challengeList', 'challengeDone',
+      'tutorialDone'].includes(state.phase)) advanceFromPanel();
   },
   onRelease() {
     mouseHeld = false;
   },
   onWeightWheel(dir) {
+    if (wakeFromDemo()) return;
     if (state.phase === 'aim' && !state.paused) {
       state.weight = Math.max(5, Math.min(100, state.weight + dir * 1.5));
+      tutorialControlEvent({ type: 'weight', weight: state.weight });
     }
   },
   onKey(code, down) {
+    if (down && wakeFromDemo()) { spaceHeld = false; return; }
+    if (down && state.phase === 'replay') {
+      spaceHeld = false;
+      finishSlowMoReplay();
+      return;
+    }
     if (code === 'Space') {
       spaceHeld = down;
       if (down) {
         audio.ensureContext();
-        if (!state.paused && state.phase === 'aim') deliverPlayerStone();
-        else if (!state.paused && ['title', 'endScore', 'gameOver', 'challengeDone']
-          .includes(state.phase)) advanceFromPanel();
+        if (!state.paused && state.phase === 'aim' && state.mode !== 'demo') {
+          deliverPlayerStone();
+        } else if (!state.paused
+          && ['title', 'endScore', 'gameOver', 'challengeDone', 'tutorialDone']
+            .includes(state.phase)) advanceFromPanel();
       }
     }
     if (!down) return;
@@ -655,7 +1046,9 @@ attachInput(canvas, {
     }
     if (code === 'KeyP' || code === 'Escape') {
       if (state.showTutorial) { state.showTutorial = false; return; }
-      if (code === 'Escape' && ['challengeList', 'challengeDone'].includes(state.phase)) {
+      if (code === 'Escape'
+        && ['challengeList', 'challengeDone', 'gameOver', 'tutorialDone']
+          .includes(state.phase)) {
         backToTitle();
         return;
       }
@@ -664,7 +1057,14 @@ attachInput(canvas, {
         openChallengeList();
         return;
       }
-      if (!['title', 'challengeList', 'challengeDone'].includes(state.phase)) {
+      if (code === 'Escape'
+        && ['daily', 'tutorial', 'tournament'].includes(state.mode)
+        && ['aim', 'sliding'].includes(state.phase)) {
+        backToTitle();
+        return;
+      }
+      if (!['title', 'challengeList', 'challengeDone', 'tutorialDone']
+        .includes(state.phase)) {
         state.paused = !state.paused;
         if (state.paused) { audio.setSweeping(false); audio.setSlide(0); }
       }
@@ -674,6 +1074,12 @@ attachInput(canvas, {
     if (code === 'KeyR' && state.phase !== 'title' && state.phase !== 'challengeList') {
       if (state.mode === 'challenge') {
         startChallenge(state.challengeIndex);
+      } else if (state.mode === 'daily') {
+        startDaily();
+      } else if (state.mode === 'tutorial') {
+        startTutorial();
+      } else if (state.mode === 'tournament') {
+        startTournamentMatch();
       } else {
         resetMatch();
         state.message = 'Match restarted — your hammer, end 1';
@@ -699,8 +1105,13 @@ attachInput(canvas, {
     }
     if (state.phase === 'challengeDone') {
       if (code === 'Enter') advanceFromPanel();
-      if (code === 'KeyL') openChallengeList();
-      if (code === 'Escape' || code === 'KeyT') backToTitle();
+      if (code === 'KeyL' && state.mode === 'challenge') openChallengeList();
+      if (code === 'Escape') backToTitle();
+      return;
+    }
+    if (state.phase === 'tutorialDone') {
+      if (code === 'Enter') advanceFromPanel();
+      if (code === 'Escape') backToTitle();
       return;
     }
     if (code === 'Escape' && state.mode === 'challenge'
@@ -724,6 +1135,9 @@ attachInput(canvas, {
     }
     if (state.phase === 'title') {
       if (code === 'KeyC') { openChallengeList(); return; }
+      if (code === 'KeyU') { startTournamentMatch(); return; }
+      if (code === 'KeyY') { startDaily(); return; }
+      if (code === 'KeyT') { startTutorial(); return; }
       if (code === 'KeyA' || code === 'ArrowLeft') cycleDifficulty(-1);
       if (code === 'KeyD' || code === 'ArrowRight') cycleDifficulty(1);
       if (code === 'Digit1') { state.difficulty = 'amateur'; audio.uiClick(); }
@@ -741,7 +1155,7 @@ attachInput(canvas, {
       advanceFromPanel();
       return;
     }
-    if (state.phase !== 'aim') return;
+    if (state.phase !== 'aim' || state.mode === 'demo') return;
     if (code === 'KeyW' || code === 'ArrowUp') state.weight = Math.min(100, state.weight + 2);
     if (code === 'KeyS' || code === 'ArrowDown') state.weight = Math.max(5, state.weight - 2);
     if (code === 'KeyA' || code === 'ArrowLeft') state.spin = -1;
@@ -756,6 +1170,8 @@ attachInput(canvas, {
     if (code === 'Digit1') state.weight = 40; // guard weight
     if (code === 'Digit2') state.weight = 52; // draw weight
     if (code === 'Digit3') state.weight = 82; // take-out weight
+    tutorialControlEvent({ type: 'aim', angle: state.aimAngle, weight: state.weight });
+    tutorialControlEvent({ type: 'weight', weight: state.weight });
   },
 });
 
