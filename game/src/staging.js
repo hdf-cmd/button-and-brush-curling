@@ -2,7 +2,10 @@
 // so screenshots show real mid-game states of the game's own code: the
 // sweepers, house camera, shot call, trajectory, particles, statistics
 // and panels all render exactly as they do in play, frozen at the most
-// readable moment of each scene.
+// readable moment of each scene. The four dossier shots are the full
+// final end under the brushes (cover), the hands-on tutorial's weight
+// step with the aim guide live (aim), a slow-motion take-out close-up
+// (sweep), and a championship promotion with the ladder (score).
 
 import { SHEET, makeStone } from './physics.js';
 import { throwingOrder } from './scoring.js';
@@ -10,6 +13,10 @@ import { emptyStats } from './shots.js';
 import { seededRand } from './people.js';
 import { CHALLENGES, challengeStones, evaluateChallenge } from './challenges.js';
 import { setColourblindMode } from './render.js';
+import { createTournament, recordTournamentResult } from './tournament.js';
+import { dailyChallenge, dailyStones } from './daily.js';
+import { createTutorial } from './tutorial.js';
+import { createDemoState } from './demo.js';
 
 function placed(team, x, y, angle) {
   const stone = makeStone(team, x, y);
@@ -97,6 +104,16 @@ function base(state) {
   state.challengeIndex = 0;
   state.challengeStars = {};
   state.challengeResult = null;
+  state.tournament = createTournament();
+  state.tournamentRecorded = false;
+  state.daily = dailyChallenge('2027-01-01');
+  state.dailyResults = {};
+  state.dailyStreakCount = 0;
+  state.tutorial = null;
+  state.demo = createDemoState();
+  state.slowMo = null;
+  state.pendingAfterReplay = null;
+  state.titleIdleMs = 0;
   state.difficulty = 'club';
   state.totalEnds = 4;
   state.paused = false;
@@ -118,127 +135,196 @@ function base(state) {
   );
 }
 
+// Recorded frames for the staged slow-motion close-up: your take-out
+// stone arriving at the rival shot stone on the button, contact at
+// t=1200ms, the rival stone driven out the back. Frozen just after
+// contact so the impact ring and CLACK badge are in frame.
+function stagedSlowMo() {
+  const frames = [];
+  for (let t = 0; t <= 2200; t += 100) {
+    const approach = Math.min(1, t / 1200);
+    const shooterX = 760 + approach * 226; // 760 -> 986 at contact
+    const after = Math.max(0, (t - 1200) / 1000);
+    const rivalX = 1018 + Math.min(1, after) * 96;
+    const rivalY = 355 - Math.min(1, after) * 26;
+    frames.push({
+      tMs: t,
+      activeId: 501,
+      stones: [
+        { id: 501, team: 'you', x: shooterX, y: 352, angle: t / 300 },
+        { id: 502, team: 'rival', x: rivalX, y: rivalY, angle: 0.4 + after * 2 },
+        { id: 503, team: 'you', x: 1046, y: 398, angle: 2.0 },
+        { id: 504, team: 'rival', x: 946, y: 300, angle: 1.1 },
+        { id: 505, team: 'you', x: 806, y: 452, angle: 2.6 },
+      ],
+    });
+  }
+  return {
+    frames,
+    impact: { x: 1002, y: 353, strength: 265, tMs: 1200 },
+    label: 'TAKE-OUT',
+    fromMs: 350,
+    toMs: 2200,
+    startedAtMs: 0,
+    durationMs: 3400,
+    speed: 0.25,
+    zoom: 2.35,
+    // Source clock just past contact: ring blooming, badge up.
+    frozenAtMs: ((1280 - 350) / (2200 - 350)) * 3400,
+  };
+}
+
 export function applyShot(state, shot) {
   base(state);
   if (shot === 'cover') {
-    // The full picture: guards up, both teams in the house, your draw
-    // sliding in around the guard under two sweepers, its recorded line
-    // behind it, the projected rest ahead, crowd rising, house cam live.
-    state.end = 3;
-    state.score = { you: 3, rival: 2 };
-    state.endScores = [{ you: 2, rival: 0 }, { you: 1, rival: 2 }, null, null];
+    // The full picture, last end, hammer stone travelling: all twelve
+    // stones on the sheet — guards up, both teams packed in the house —
+    // your draw sliding in under two sweepers with the brush trail
+    // behind it, projected rest ahead, scoreboard and house cam live.
+    state.end = 4;
+    state.score = { you: 4, rival: 3 };
+    state.endScores = [
+      { you: 2, rival: 0 }, { you: 0, rival: 2 },
+      { you: 2, rival: 1 }, null,
+    ];
     state.hammer = 'you';
     state.order = throwingOrder('you', state.stonesPerTeam);
-    state.thrownCount = 9;
+    state.thrownCount = 12;
     state.currentTeam = 'you';
-    const sliding = placed('you', 872, 404, 0.9);
-    sliding.vx = 152; sliding.vy = -25; sliding.moving = true; sliding.spin = 1;
+    const sliding = placed('you', 800, 404, 0.9);
+    sliding.vx = 168; sliding.vy = -22; sliding.moving = true; sliding.spin = 1;
     state.stones = [
       placed('rival', 742, 318, 0.4), // centre guard
-      placed('you', 806, 442, 2.1), // corner guard
+      placed('you', 806, 452, 2.1), // corner guard
+      placed('rival', 696, 438, 1.1), // second guard, low
+      placed('you', 880, 298, 0.7), // front of the house, top
       placed('rival', 986, 326, 1.2), // in the house, top
       placed('you', 1034, 374, 2.8), // biting the button
       placed('rival', 1082, 334, 0.2), // back of the house
-      placed('you', 956, 430, 1.7), // front edge
-      sliding,
+      placed('you', 956, 430, 1.7), // front edge, low
+      placed('rival', 1078, 422, 2.4), // back corner
+      placed('you', 928, 380, 1.9), // counting second
+      placed('rival', 884, 474, 0.9), // low corner guard
+      sliding, // hammer stone, travelling under the brushes
     ];
     state.activeStone = sliding;
     state.phase = 'sliding';
     state.sweeping = true;
     state.weight = 52;
     state.spin = 1;
-    state.shotCall = 'DRAW AROUND THE GUARD';
+    state.shotCall = 'HAMMER DRAW TO THE BUTTON';
     state.brushTrail = trailAlong([
-      { x: 520, y: 348 }, { x: 660, y: 384 }, { x: 780, y: 408 }, { x: 862, y: 402 },
+      { x: 430, y: 352 }, { x: 580, y: 380 }, { x: 700, y: 400 }, { x: 792, y: 402 },
     ]);
     const line = [
       { x: SHEET.hackX, y: SHEET.centerY }, { x: 420, y: 362 },
-      { x: 640, y: 392 }, { x: 800, y: 410 }, { x: 872, y: 404 },
+      { x: 620, y: 390 }, { x: 730, y: 402 }, { x: 800, y: 404 },
     ];
     state.trajectory = curveThrough(line, 18);
     state.showTrajectory = true;
     state.stoneTrail = stoneTrailBehind(line.slice(1));
-    state.particles = [...mistAt(910, 398, 16, 555), ...chipsAt(916, 396, 42, 777)];
-    state.effects = [{ x: 916, y: 396, life: 0.55, maxLife: 0.85, radius: 52, text: '', scale: 1 }];
-    state.crowdExcitement = 0.72;
-    state.message = 'Sweeping your draw in — hold to carry it to the button!';
-    state.subMessage = 'You are counting 1 · hammer is yours this end · V replays the line';
+    state.particles = [...mistAt(842, 398, 16, 555), ...chipsAt(848, 396, 42, 777)];
+    state.effects = [{ x: 848, y: 396, life: 0.55, maxLife: 0.85, radius: 52, text: '', scale: 1 }];
+    state.crowdExcitement = 0.85;
+    state.message = 'Hammer stone away — sweeping your draw to the button!';
+    state.subMessage = 'End 4 · you lead 4–3 · hammer is yours · hold to carry it home';
   } else if (shot === 'aim') {
-    // Reading the house: dotted curl prediction around the guard, contact
-    // and resting ghost, last shot's line still on the ice.
-    state.end = 2;
-    state.score = { you: 1, rival: 1 };
-    state.endScores = [{ you: 1, rival: 0 }, null, null, null];
-    state.hammer = 'rival';
-    state.order = throwingOrder('rival', state.stonesPerTeam);
-    state.thrownCount = 5;
+    // The hands-on tutorial at step two: AIM ticked, WEIGHT lit, the
+    // dotted curl prediction bending around the gold guard to the
+    // resting ghost — learned by doing, on a live sheet.
+    state.mode = 'tutorial';
+    state.tutorial = createTutorial(0, 46);
+    state.tutorial.step = 1;
+    state.tutorial.message = 'W / S or wheel sets weight — draw ≈ 52, then click to deliver';
+    state.end = 1;
+    state.totalEnds = 1;
+    state.score = { you: 0, rival: 0 };
+    state.endScores = [null];
+    state.hammer = 'you';
+    state.order = ['you'];
+    state.stonesPerTeam = 1;
+    state.thrownCount = 0;
     state.currentTeam = 'you';
     state.stones = [
       placed('rival', 758, 300, 0.7), // guard to draw around
       placed('you', 820, 452, 2.6), // your corner guard
-      placed('you', 968, 304, 2.4), // top of the house
       placed('rival', 1090, 326, 1.1), // back house
+      placed('rival', 978, 408, 2.2), // rival front-low
+      placed('you', 968, 302, 2.4), // yours, top of the house
     ];
     state.phase = 'aim';
     state.aimAngle = -0.055;
-    state.weight = 52;
+    state.weight = 50;
     state.spin = 1;
     state.sweeping = false;
     state.activeStone = null;
-    state.trajectory = curveThrough([
-      { x: SHEET.hackX, y: SHEET.centerY }, { x: 480, y: 330 },
-      { x: 760, y: 312 }, { x: 968, y: 304 },
-    ], 18);
-    state.showTrajectory = true;
+    state.trajectory = [];
+    state.showTrajectory = false;
     state.crowdExcitement = 0.3;
-    state.message = 'Your stone — draw around the guard to the button';
-    state.subMessage = 'Mouse aims · W/S weight · A/D turn · Q/E fine aim · click to deliver';
+    state.message = 'Learn to curl — step 2 of 3: WEIGHT';
+    state.subMessage = state.tutorial.message;
   } else if (shot === 'sweep') {
-    // Sweeping at full stretch past the hog line, chips flying, the
-    // projection stretching as the brush carries the stone.
+    // The slow-motion close-up after a firm take-out: quarter-speed
+    // magnified house, impact ring blooming, brush trail and the full
+    // sheet still readable around the letterbox, scoreboard on top.
+    state.mode = 'tournament';
+    state.tournament = recordTournamentResult(
+      { ...createTournament(), rung: 1, wins: 1, points: 175 },
+      3, 2);
     state.end = 3;
-    state.score = { you: 2, rival: 2 };
-    state.endScores = [{ you: 0, rival: 2 }, { you: 2, rival: 0 }, null, null];
+    state.totalEnds = 4;
+    state.score = { you: 3, rival: 2 };
+    state.endScores = [{ you: 2, rival: 0 }, { you: 1, rival: 2 }, null, null];
     state.hammer = 'rival';
     state.order = throwingOrder('rival', state.stonesPerTeam);
-    state.thrownCount = 7;
+    state.thrownCount = 8;
     state.currentTeam = 'you';
-    const sliding = placed('you', 712, 324, 1.4);
-    sliding.vx = 238; sliding.vy = 13; sliding.moving = true; sliding.spin = -1;
     state.stones = [
-      placed('rival', 798, 430, 0.9), // corner guard
-      placed('you', 1016, 352, 0.3), // on the button
-      placed('rival', 978, 406, 2.2),
-      placed('rival', 1086, 332, 1.5),
-      sliding,
+      placed('rival', 758, 312, 0.9), // centre guard
+      placed('you', 986, 352, 1.4), // your shooter, stayed
+      placed('you', 1046, 398, 2.0),
+      placed('rival', 946, 300, 1.1),
+      placed('you', 806, 452, 2.6), // corner guard
+      placed('rival', 1114, 330, 0.5), // driven out the back
     ];
-    state.activeStone = sliding;
-    state.phase = 'sliding';
-    state.sweeping = true;
-    state.weight = 54;
-    state.spin = -1;
-    state.shotCall = 'DRAW TO THE BUTTON';
+    state.activeStone = null;
+    state.phase = 'replay';
+    state.slowMo = stagedSlowMo();
+    state.sweeping = false;
+    state.weight = 82;
+    state.spin = 1;
+    state.shotCall = 'TAKE-OUT';
     state.brushTrail = trailAlong([
-      { x: 280, y: 350 }, { x: 440, y: 330 }, { x: 580, y: 318 }, { x: 700, y: 322 },
+      { x: 300, y: 348 }, { x: 470, y: 352 }, { x: 640, y: 352 }, { x: 760, y: 352 },
     ]);
-    const line = [
-      { x: SHEET.hackX, y: SHEET.centerY }, { x: 400, y: 338 },
-      { x: 580, y: 320 }, { x: 712, y: 324 },
-    ];
-    state.trajectory = curveThrough(line, 18);
+    state.trajectory = curveThrough([
+      { x: SHEET.hackX, y: SHEET.centerY }, { x: 480, y: 352 },
+      { x: 760, y: 352 }, { x: 986, y: 352 },
+    ], 18);
     state.showTrajectory = true;
-    state.stoneTrail = stoneTrailBehind(line.slice(1));
-    state.particles = [...mistAt(752, 332, 20, 999), ...chipsAt(756, 330, 56, 31337, 58)];
-    state.effects = [{ x: 752, y: 330, life: 0.5, maxLife: 0.85, radius: 58, text: '', scale: 1 }];
-    state.crowdExcitement = 0.58;
-    state.message = 'SWEEP! Carrying it past the hog line, straightening the curl';
-    state.subMessage = 'Hold mouse / Space to sweep · release to let it curl';
+    state.crowdExcitement = 0.8;
+    state.message = 'Slow-mo replay — take-out, quarter speed';
+    state.subMessage = 'Granite on granite · any key skips back to the match';
   } else if (shot === 'score') {
-    // End settled: the panel tells the story — score, every shot called
-    // and graded, hit rates and best stones — house cam still counting.
-    state.end = 2;
-    state.score = { you: 4, rival: 1 };
-    state.endScores = [{ you: 2, rival: 1 }, { you: 2, rival: 0 }, null, null];
+    // Championship promotion: match won, ladder showing two rungs
+    // cleared and the Bonspiel Veteran next, season points banked —
+    // the settled house still visible around the panel.
+    state.mode = 'tournament';
+    state.tournament = recordTournamentResult(
+      {
+        ...createTournament(),
+        rung: 1, wins: 1, losses: 0, streak: 1, bestStreak: 1,
+        points: 175, bestRung: 1,
+      },
+      5, 3);
+    state.tournamentRecorded = true;
+    state.end = 4;
+    state.totalEnds = 4;
+    state.score = { you: 5, rival: 3 };
+    state.endScores = [
+      { you: 2, rival: 0 }, { you: 0, rival: 2 },
+      { you: 2, rival: 1 }, { you: 1, rival: 0 },
+    ];
     state.hammer = 'rival';
     state.order = throwingOrder('you', state.stonesPerTeam);
     state.thrownCount = 12;
@@ -251,7 +337,7 @@ export function applyShot(state, shot) {
       placed('you', 768, 422, 2.6),
       placed('rival', 722, 302, 1.9),
     ];
-    state.phase = 'endScore';
+    state.phase = 'gameOver';
     state.sweeping = false;
     state.activeStone = null;
     state.shotCall = '';
@@ -274,8 +360,32 @@ export function applyShot(state, shot) {
       { shots: 12, made: 7, takeouts: 4, takeoutsMade: 2, bestDist: 33, bestLabel: 'DRAW' },
     );
     state.crowdExcitement = 0.9;
-    state.message = 'You score 2 in end 2.';
-    state.subMessage = 'Hammer passes to the rival';
+    state.message = 'Promoted — next: Bonspiel Veteran';
+    state.subMessage = `Season ${state.tournament.points} pts · win streak ${state.tournament.streak}`;
+  } else if (shot === 'demo') {
+    // Self-check only: attract mode mid-draw under the brushes.
+    applyShot(state, 'cover');
+    state.mode = 'demo';
+    state.demo = { ...createDemoState(), active: true, phase: 'delivering' };
+    state.message = 'Demo — draw around it, sweepers carry it home';
+    state.subMessage = 'Press any key or click to play';
+    return state;
+  } else if (shot === 'daily') {
+    // Self-check only: today's seeded rescue at the aim.
+    state.mode = 'daily';
+    state.stones = dailyStones(state.daily);
+    state.order = Array.from({ length: state.daily.playerStones }, () => 'you');
+    state.stonesPerTeam = state.daily.playerStones;
+    state.thrownCount = 0;
+    state.end = 1;
+    state.totalEnds = 1;
+    state.endScores = [null];
+    state.currentTeam = 'you';
+    state.phase = 'aim';
+    state.aimAngle = -0.04;
+    state.weight = 52;
+    state.message = `${state.daily.name} — stone 1 of ${state.order.length}`;
+    state.subMessage = state.daily.goalText;
   } else if (shot === 'challenges') {
     // Self-check only (not a dossier screenshot): the challenge list.
     state.mode = 'challenge';
