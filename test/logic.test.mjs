@@ -1,5 +1,7 @@
-// Logic tests: physics, scoring, shot-calling, AI strategy, and a render
-// smoke test over every staged screenshot state. Run: node --test test/
+// Logic tests: physics, scoring, shot-calling, AI strategy, the
+// championship ladder, daily draw, attract demo, slow-mo replay and
+// hands-on tutorial, plus a render smoke test over every staged
+// screenshot state. Run: node --test test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -16,6 +18,24 @@ import { classifyShot, gradeShot, emptyStats, recordShot, hitRate } from '../gam
 import { planRivalShot, rivalWantsSweep, DIFFICULTIES } from '../game/src/ai.js';
 import { drawRink, TEAM_STYLE, setColourblindMode } from '../game/src/render.js';
 import { applyShot } from '../game/src/staging.js';
+import {
+  TOURNAMENT_LADDER, createTournament, currentOpponent,
+  recordTournamentResult, sanitizeTournament,
+} from '../game/src/tournament.js';
+import {
+  dailyKey, dailyChallenge, dailyStones, dailyStreak, recordDailyResult,
+} from '../game/src/daily.js';
+import {
+  DEMO_SHOTS, demoShotAt, demoSweepingAt, shouldStartDemo,
+} from '../game/src/demo.js';
+import {
+  createReplayRecorder, beginRecording, recordReplayFrame,
+  recordReplayImpact, shouldReplay, buildSlowMoReplay,
+  replayClock, replayFrameAt, replayCamera,
+} from '../game/src/replay.js';
+import {
+  createTutorial, tutorialEvent, tutorialChecklist,
+} from '../game/src/tutorial.js';
 
 function thrown(weight, spin = 1, angle = 0, sweeping = false) {
   const stone = makeStone('you', SHEET.hackX, SHEET.centerY);
@@ -415,4 +435,209 @@ test('challenge list, challenge done and colourblind states render', () => {
   cb.colourblind = true;
   drawRink(fakeCtx(), cb, 999);
   setColourblindMode(false);
+});
+
+test('championship: wins climb the ladder and bank season points', () => {
+  let season = createTournament();
+  assert.equal(currentOpponent(season).id, 'club-night');
+  season = recordTournamentResult(season, 5, 3);
+  assert.equal(season.rung, 1);
+  assert.equal(season.lastResult.outcome, 'promoted');
+  // 100 win points + 2 margin x 25.
+  assert.equal(season.points, 150);
+  assert.equal(season.streak, 1);
+  season = recordTournamentResult(season, 4, 3);
+  assert.equal(season.rung, 2);
+  assert.equal(season.points, 150 + 160 + 25);
+  assert.equal(currentOpponent(season).ends, 6);
+});
+
+test('championship: a loss slips a rung, top-rung win takes the title', () => {
+  let season = { ...createTournament(), rung: 2, points: 500, streak: 2 };
+  season = recordTournamentResult(season, 2, 6);
+  assert.equal(season.rung, 1);
+  assert.equal(season.streak, 0);
+  assert.equal(season.lastResult.outcome, 'relegated');
+  assert.equal(season.points, 520); // consolation only
+  // Bottom rung loss holds instead of falling off the ladder.
+  const bottom = recordTournamentResult(createTournament(), 1, 4);
+  assert.equal(bottom.rung, 0);
+  assert.equal(bottom.lastResult.outcome, 'held');
+  // Championship match: title, bonus, stay to defend.
+  let champ = { ...createTournament(), rung: TOURNAMENT_LADDER.length - 1 };
+  champ = recordTournamentResult(champ, 6, 5);
+  assert.equal(champ.titles, 1);
+  assert.equal(champ.rung, TOURNAMENT_LADDER.length - 1);
+  assert.equal(champ.lastResult.outcome, 'champion');
+  assert.equal(champ.points, 550 + 25 + 400);
+});
+
+test('championship: stored seasons are sanitized, never trusted raw', () => {
+  assert.deepEqual(sanitizeTournament(null), createTournament());
+  assert.deepEqual(sanitizeTournament('junk'), createTournament());
+  const fixed = sanitizeTournament({ rung: 99, points: -5, wins: 3.7, titles: 'x' });
+  assert.equal(fixed.rung, TOURNAMENT_LADDER.length - 1);
+  assert.equal(fixed.points, 0);
+  assert.equal(fixed.wins, 3);
+  assert.equal(fixed.titles, 0);
+  assert.ok(fixed.bestRung >= fixed.rung);
+});
+
+test('daily draw: same date, same sheet; positions always legal', () => {
+  const a = dailyChallenge('2027-01-01');
+  const b = dailyChallenge('2027-01-01');
+  assert.deepEqual(a, b);
+  const c = dailyChallenge('2027-01-02');
+  assert.notDeepEqual(
+    a.stones.map((s) => [s.x, s.y]), c.stones.map((s) => [s.x, s.y]));
+  for (let day = 1; day <= 28; day++) {
+    const key = `2027-02-${String(day).padStart(2, '0')}`;
+    const daily = dailyChallenge(key);
+    assert.ok(daily.playerStones >= 1 && daily.playerStones <= 3, key);
+    for (const s of daily.stones) {
+      assert.ok(s.x > SHEET.hogX && s.x < SHEET.backX, `${key} x ${s.x}`);
+      assert.ok(s.y > SHEET.iceTop + 34 && s.y < SHEET.iceBottom - 34, `${key} y`);
+    }
+    for (let i = 0; i < daily.stones.length; i++) {
+      for (let j = i + 1; j < daily.stones.length; j++) {
+        const d = Math.hypot(
+          daily.stones[i].x - daily.stones[j].x,
+          daily.stones[i].y - daily.stones[j].y);
+        assert.ok(d >= SHEET.stoneRadius * 2, `${key} overlap ${d}`);
+      }
+    }
+    // Untouched, the daily is never already a three-star gift.
+    assert.ok(evaluateChallenge(daily, dailyStones(daily)).stars < 3, key);
+  }
+  assert.match(dailyKey(new Date(2027, 0, 5)), /^2027-01-05$/);
+});
+
+test('daily draw: best stars persist and the streak counts days', () => {
+  let results = {};
+  results = recordDailyResult(results, '2027-01-01', 2);
+  results = recordDailyResult(results, '2027-01-01', 1); // worse retry
+  assert.equal(results['2027-01-01'], 2); // best kept
+  results = recordDailyResult(results, '2027-01-02', 3);
+  results = recordDailyResult(results, '2027-01-03', 1);
+  assert.equal(dailyStreak(results, '2027-01-03'), 3);
+  assert.equal(dailyStreak(results, '2027-01-04'), 3); // grace for today
+  assert.equal(dailyStreak(results, '2027-01-06'), 0); // gap breaks it
+  assert.equal(dailyStreak(null, '2027-01-03'), 0);
+});
+
+test('attract demo: script is playable weights, idle gate works', () => {
+  assert.ok(DEMO_SHOTS.length >= 3);
+  for (const shot of DEMO_SHOTS) {
+    assert.ok(shot.weight >= 35 && shot.weight <= 85, shot.call);
+    assert.ok(Math.abs(shot.angle) <= 0.16, shot.call);
+    assert.ok([1, -1].includes(shot.spin));
+    assert.equal(demoSweepingAt(shot, shot.sweepDelay + 0.1), true);
+    assert.equal(demoSweepingAt(shot, 0), shot.sweepDelay === 0);
+  }
+  assert.equal(demoShotAt(DEMO_SHOTS.length), DEMO_SHOTS[0]); // loops
+  assert.equal(shouldStartDemo({ phase: 'title', idleMs: 4000, staging: false }), true);
+  assert.equal(shouldStartDemo({ phase: 'title', idleMs: 100, staging: false }), false);
+  assert.equal(shouldStartDemo({ phase: 'aim', idleMs: 99999, staging: false }), false);
+  assert.equal(shouldStartDemo({ phase: 'title', idleMs: 99999, staging: true }), false);
+});
+
+test('slow-mo replay: only heavy impacts trigger, frames interpolate', () => {
+  const recorder = createReplayRecorder();
+  beginRecording(recorder, 1000);
+  const shooter = makeStone('you', 800, 355);
+  const target = makeStone('rival', 1018, 355);
+  for (let i = 0; i <= 20; i++) {
+    shooter.x = 800 + i * 9;
+    recordReplayFrame(recorder, [shooter, target], shooter.id, 1000 + i * 50);
+  }
+  recordReplayImpact(recorder, { x: 1000, y: 355, strength: 90 }, 1950);
+  assert.equal(shouldReplay(recorder), false); // a nudge earns nothing
+  recordReplayImpact(recorder, { x: 1002, y: 355, strength: 260 }, 2000);
+  assert.equal(shouldReplay(recorder), true);
+  const replay = buildSlowMoReplay(recorder, 5000, 'TAKE-OUT');
+  assert.equal(replay.impact.strength, 260);
+  assert.ok(replay.durationMs <= 3400);
+  const mid = replayFrameAt(replay, 500);
+  const midShooter = mid.stones.find((s) => s.id === shooter.id);
+  assert.ok(midShooter.x > 800 && midShooter.x < 980, `mid ${midShooter.x}`);
+  const clock = replayClock(replay, 5000 + replay.durationMs);
+  assert.equal(clock.done, true);
+  assert.equal(clock.progress, 1);
+  const cam = replayCamera(replay, {
+    width: 940, height: 500, sheetWidth: 1280, sheetHeight: 720,
+  });
+  assert.ok(cam.zoom > 2);
+  assert.ok(cam.focusX > 700 && cam.focusX < 1280);
+});
+
+test('tutorial: aim, weight and sweep complete by doing, in order', () => {
+  const tut = createTutorial(0, 46);
+  assert.deepEqual(tutorialChecklist(tut).map((r) => r.status),
+    ['current', 'todo', 'todo']);
+  // Weight fiddling does not pre-complete the aim step.
+  assert.equal(tutorialEvent(tut, { type: 'weight', weight: 60 }), false);
+  assert.equal(tutorialEvent(tut, { type: 'aim', angle: 0.005, weight: 46 }), false);
+  assert.equal(tutorialEvent(tut, { type: 'aim', angle: -0.05, weight: 46 }), true);
+  assert.equal(tut.step, 1);
+  assert.equal(tutorialEvent(tut, { type: 'weight', weight: 49 }), false);
+  assert.equal(tutorialEvent(tut, { type: 'weight', weight: 52 }), true);
+  assert.equal(tut.step, 2);
+  // Sweeping before delivery does not count.
+  assert.equal(tutorialEvent(tut, { type: 'sweep', seconds: 2 }), false);
+  tutorialEvent(tut, { type: 'delivered' });
+  assert.equal(tutorialEvent(tut, { type: 'sweep', seconds: 0.4 }), false);
+  assert.equal(tutorialEvent(tut, { type: 'sweep', seconds: 0.9 }), true);
+  assert.equal(tut.finished, true);
+  assert.deepEqual(tutorialChecklist(tut).map((r) => r.status),
+    ['done', 'done', 'done']);
+});
+
+test('tutorial: early delivery jumps to sweep, settle always finishes', () => {
+  const tut = createTutorial(0, 46);
+  tutorialEvent(tut, { type: 'delivered' }); // impatient click
+  assert.equal(tut.step, 2);
+  assert.equal(tutorialEvent(tut, { type: 'settled' }), true);
+  assert.equal(tut.finished, true);
+  assert.match(tut.message, /hold the brush/);
+});
+
+test('new mode states render: demo, daily, replay, ladder, tutorial done', () => {
+  for (const shot of ['demo', 'daily']) {
+    const state = baseState();
+    applyShot(state, shot);
+    drawRink(fakeCtx(), state, 777);
+    assert.ok(state.stones.length >= 3, shot);
+  }
+  const sweep = baseState();
+  applyShot(sweep, 'sweep');
+  assert.equal(sweep.phase, 'replay');
+  assert.ok(sweep.slowMo && sweep.slowMo.frames.length > 10);
+  drawRink(fakeCtx(), sweep, 1234);
+
+  const score = baseState();
+  applyShot(score, 'score');
+  assert.equal(score.mode, 'tournament');
+  assert.equal(score.tournament.rung, 2); // promoted past league captain
+  drawRink(fakeCtx(), score, 1234);
+
+  const cover = baseState();
+  applyShot(cover, 'cover');
+  assert.equal(cover.stones.length, 12); // full final end
+  assert.equal(cover.stones.filter((s) => s.team === 'you').length, 6);
+  assert.equal(cover.stones.filter((s) => s.team === 'rival').length, 6);
+  drawRink(fakeCtx(), cover, 1234);
+
+  const done = baseState();
+  applyShot(done, 'aim');
+  done.phase = 'tutorialDone';
+  done.tutorial.finished = true;
+  done.tutorial.step = 3;
+  drawRink(fakeCtx(), done, 1234);
+
+  const title = baseState();
+  applyShot(title, 'aim'); // borrow a full state, then show the title
+  title.mode = 'match';
+  title.phase = 'title';
+  title.tutorial = null;
+  drawRink(fakeCtx(), title, 1234);
 });
