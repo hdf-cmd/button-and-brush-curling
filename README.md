@@ -4,13 +4,43 @@
 [![rank](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 [![reward](https://make.fun/badge/best-curling-game-20261228-2125/hdf-cmd/button-and-brush-curling/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 
-A curling game for the browser, now in its third season on Sheet 3 of the
-Button & Brush Curling Club. Call your shot the way a skip does — guard,
-draw around, freeze, take-out — then sweep it home with two sweepers
-working in front of the stone, the crowd rising behind the boards and the
-house camera watching the button. Top-down sheet, real house, draws that
-curl late, sweeping that carries a stone farther and straightens its
-line, and the hammer passing to the team that did not score.
+A curling game for the browser, now in its fourth season on Sheet 3 of
+the Button & Brush Curling Club. Call your shot the way a skip does —
+guard, draw around, freeze, take-out — then sweep it home with two
+sweepers working in front of the stone, the crowd rising behind the
+boards and the house camera watching the button. Top-down sheet, real
+house, draws that curl late, sweeping that carries a stone farther and
+straightens its line, and the hammer passing to the team that did not
+score.
+
+## What's new in v4
+
+- **Sheet 3 Championship (U on the title screen)** — a five-rung
+  ladder of rival skips, from Club Night to the eight-end championship
+  match. Win and you climb to a sharper skip over a longer match; lose
+  and you slip a rung. Season points bank every result (rung and
+  winning margin both pay, titles pay a bonus), with wins, streak and
+  titles persisted in `localStorage` and the ladder shown after every
+  championship match.
+- **Daily Draw (Y)** — one seeded endgame rescue per calendar day,
+  generated from the date so every player faces the same position and
+  goal. Best stars per day and a consecutive-day streak persist; a new
+  sheet arrives at midnight.
+- **Learn to curl in three hands-on steps (T)** — AIM, WEIGHT, SWEEP,
+  each completed by actually doing it on a live sheet with a guard to
+  draw around and a checklist banner tracking progress. Delivering
+  early jumps straight to the sweep step; the lesson always finishes
+  with honest feedback.
+- **Attract demo** — leave the title screen still for a few seconds
+  and the sheet plays itself: a centre guard, a draw around it under
+  the brushes, a firm take-out and the hammer draw, all through the
+  real physics with captions. Any key, click, wheel or mouse move
+  hands the sheet straight back.
+- **Slow-motion close-up replay** — land a heavy take-out and the
+  match pauses on a letterboxed, quarter-speed magnified replay
+  around the contact point, impact ring blooming at the clack, before
+  the next turn. Any input skips it. (**V** still replays your last
+  shot's line with a ghost stone.)
 
 ## What's new in v3
 
@@ -87,8 +117,10 @@ line, and the hammer passing to the team that did not score.
   projection shows where it finishes from here, sweeping-aware.
 - **V** replays your last shot · **P** pauses · **R** restarts ·
   **H** shows help · **M** toggles sound · **N** toggles music ·
-  **B** toggles the colourblind palette · **C** (title screen) opens
-  the Endgame Challenges.
+  **B** toggles the colourblind palette · on the title screen **C**
+  opens the Endgame Challenges, **U** the Sheet 3 Championship, **Y**
+  the Daily Draw and **T** the three-step lesson. Leave the title
+  still and the attract demo plays itself; any input stops it.
 
 ## Rules in brief
 
@@ -121,7 +153,8 @@ or serve `game/` with any static HTTP server and open `game/index.html`.
 Staged demo positions for screenshots: `?shot=cover`, `?shot=aim`,
 `?shot=sweep`, `?shot=score`.
 
-Logic tests (physics, scoring, FGZ, challenges, shot-calling, AI, render smoke):
+Logic tests (physics, scoring, FGZ, challenges, championship, daily,
+demo, replay, tutorial, shot-calling, AI, render smoke):
 
 ```sh
 node --test test/logic.test.mjs
@@ -135,6 +168,11 @@ node --test test/logic.test.mjs
 - `game/src/scoring.js` — end scoring, hammer, throwing order, Free
   Guard Zone ruling
 - `game/src/challenges.js` — the six Endgame Challenges and star grading
+- `game/src/tournament.js` — Sheet 3 Championship ladder and season points
+- `game/src/daily.js` — the date-seeded Daily Draw and day streak
+- `game/src/demo.js` — attract-mode demo script for the title screen
+- `game/src/replay.js` — slow-motion close-up recording and playback
+- `game/src/tutorial.js` — three-step hands-on lesson state machine
 - `game/src/shots.js` — shot classification, grading, match statistics
 - `game/src/ai.js` — the rival skip: difficulty levels, scoreboard-aware
   strategy, sweep decisions
