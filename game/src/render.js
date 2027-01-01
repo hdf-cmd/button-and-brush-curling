@@ -11,6 +11,9 @@ import { countStones, FGZ_PROTECTED_THROWS } from './scoring.js';
 import { CHALLENGES } from './challenges.js';
 import { classifyShot, hitRate, describeDistance } from './shots.js';
 import { drawSweeper, drawThrower, drawSkip, drawCrowd, seededRand } from './people.js';
+import { TOURNAMENT_LADDER, currentOpponent, tournamentHeadline } from './tournament.js';
+import { tutorialChecklist } from './tutorial.js';
+import { replayClock, replayFrameAt, replayCamera } from './replay.js';
 
 // Two palettes: the classic red/gold, and a colourblind-friendly
 // blue/orange pair (B toggles) where the teams also differ by pattern —
@@ -114,12 +117,15 @@ export function drawRink(ctx, state, timeMs) {
   drawHouseCam(ctx, state, timeMs);
   drawMinimap(ctx, state);
   drawScoreboard(ctx, state);
+  drawModeBanner(ctx, state, timeMs);
+  if (state.phase === 'replay' && state.slowMo) drawSlowMoReplay(ctx, state, timeMs);
   drawControlBar(ctx, state, timeMs, call);
   if (state.phase === 'title') drawTitlePanel(ctx, state, timeMs);
   if (state.phase === 'challengeList') drawChallengeList(ctx, state);
   if (state.phase === 'challengeDone') drawChallengeDone(ctx, state);
   if (state.phase === 'endScore') drawEndPanel(ctx, state);
   if (state.phase === 'gameOver') drawGameOverPanel(ctx, state, timeMs);
+  if (state.phase === 'tutorialDone') drawTutorialDonePanel(ctx, state);
   if (state.paused) drawPauseOverlay(ctx);
   if (state.showTutorial) drawTutorialOverlay(ctx);
 }
@@ -476,20 +482,28 @@ function drawBrushTrail(ctx, state) {
   }
   const trail = state.brushTrail || [];
   if (trail.length < 2) return;
+  // The swept band: polished blue ice the brushes have worked, bright
+  // enough to read as a trail across the sheet at a glance.
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (let i = 1; i < trail.length; i++) {
     const a = trail[i - 1];
     const b = trail[i];
-    const alpha = Math.max(0, Math.min(0.5, b.life * 0.5));
-    ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
-    ctx.lineWidth = 34;
+    const alpha = Math.max(0, Math.min(0.62, b.life * 0.62));
+    ctx.strokeStyle = `rgba(110,180,232,${alpha * 0.55})`;
+    ctx.lineWidth = 38;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
-    ctx.strokeStyle = `rgba(140,200,240,${alpha * 0.85})`;
-    ctx.lineWidth = 13;
+    ctx.strokeStyle = `rgba(52,138,210,${alpha * 0.75})`;
+    ctx.lineWidth = 16;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255,255,255,${alpha * 0.9})`;
+    ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
@@ -894,22 +908,25 @@ function drawShotBadge(ctx, state, call) {
   const text = `CALL: ${label}`;
   ctx.font = 'bold 14px system-ui, sans-serif';
   const w = ctx.measureText(text).width + 44;
+  // Right of the sheet map, under the mode banner.
+  const bx = SHEET.iceLeft + 330;
+  const by = SHEET.iceTop + 20;
   ctx.fillStyle = 'rgba(8,24,42,0.88)';
-  roundRect(ctx, SHEET.iceLeft + 14, SHEET.iceTop + 12, w, 32, 9);
+  roundRect(ctx, bx, by, w, 32, 9);
   ctx.fill();
   ctx.strokeStyle = TEAM_STYLE[team].handle;
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(SHEET.iceLeft + 32, SHEET.iceTop + 28, 8, 0, Math.PI * 2);
+  ctx.arc(bx + 18, by + 16, 8, 0, Math.PI * 2);
   ctx.fillStyle = '#90a4ae';
   ctx.fill();
   ctx.fillStyle = TEAM_STYLE[team].handle;
-  roundRect(ctx, SHEET.iceLeft + 25, SHEET.iceTop + 25, 14, 6, 3);
+  roundRect(ctx, bx + 11, by + 13, 14, 6, 3);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'left';
-  ctx.fillText(text, SHEET.iceLeft + 47, SHEET.iceTop + 33);
+  ctx.fillText(text, bx + 33, by + 21);
 }
 
 // Broadcast house-camera inset: a magnified view of the button area in the
@@ -1052,27 +1069,45 @@ function drawScoreboard(ctx, state) {
   ctx.fillStyle = '#90caf9';
   ctx.font = 'bold 13px system-ui, sans-serif';
   ctx.fillText('C U R L I N G   ·   S H E E T  3', 23, 59);
-  chip(ctx, 23, 64, DIFFICULTY_LABELS[state.difficulty || 'club'] || 'CLUB',
+  const modeChip = state.mode === 'tournament' && state.tournament
+    ? `CHAMPIONSHIP · ${currentOpponent(state.tournament).short}`
+    : state.mode === 'daily'
+      ? `DAILY DRAW · ${(state.daily && state.daily.dateKey) || ''}`
+      : state.mode === 'demo'
+        ? 'ATTRACT DEMO'
+        : state.mode === 'tutorial'
+          ? 'LEARN TO CURL'
+          : DIFFICULTY_LABELS[state.difficulty || 'club'] || 'CLUB';
+  chip(ctx, 23, 64, modeChip,
     'rgba(242,183,5,0.18)', '#ffd54f', 'bold 11px system-ui, sans-serif');
 
   // End, hammer, and overtime flag in the middle.
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 29px system-ui, sans-serif';
-  const inChallenge = state.mode === 'challenge' && state.phase !== 'challengeList';
-  const endLabel = inChallenge
-    ? `CHALLENGE ${(state.challengeIndex || 0) + 1} / ${CHALLENGES.length}`
-    : state.end > state.totalEnds
-      ? `EXTRA END ${state.end - state.totalEnds}`
-      : `END ${state.end} / ${state.totalEnds}`;
+  const inChallenge = (state.mode === 'challenge' || state.mode === 'daily')
+    && state.phase !== 'challengeList';
+  const endLabel = state.mode === 'tutorial'
+    ? 'TUTORIAL'
+    : state.mode === 'daily'
+      ? 'DAILY DRAW'
+    : inChallenge
+      ? `CHALLENGE ${(state.challengeIndex || 0) + 1} / ${CHALLENGES.length}`
+      : state.end > state.totalEnds
+        ? `EXTRA END ${state.end - state.totalEnds}`
+        : `END ${state.end} / ${state.totalEnds}`;
   ctx.fillText(endLabel, 452, 41);
   const hammerStyle = TEAM_STYLE[state.hammer];
   if (!inChallenge) drawHammerIcon(ctx, 372, 62, 0.9);
   ctx.fillStyle = hammerStyle.light;
   ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillText(inChallenge
-    ? CHALLENGES[state.challengeIndex || 0].name.toUpperCase()
-    : `HAMMER: ${hammerStyle.name}`, 460, 70);
+  ctx.fillText(state.mode === 'tutorial'
+    ? 'AIM · WEIGHT · SWEEP'
+    : state.mode === 'daily' && state.daily
+      ? state.daily.name.replace('Daily Draw — ', '').toUpperCase()
+    : inChallenge
+      ? CHALLENGES[state.challengeIndex || 0].name.toUpperCase()
+      : `HAMMER: ${hammerStyle.name}`, 460, 70);
 
   drawTeamScore(ctx, 612, 'you', state);
   drawTeamScore(ctx, 772, 'rival', state);
@@ -1185,9 +1220,11 @@ function drawControlBar(ctx, state, timeMs, call) {
   ctx.fillText(`P pause · R restart · H help · V replay · M sound`
     + ` · N music ${state.musicOn === false ? 'off' : 'on'}`
     + ` · B colours${state.colourblind ? ' (blue/orange)' : ''}`
-    + (state.phase === 'title' ? ' · C challenges' : ''), 22, y + 82);
+    + (state.phase === 'title'
+      ? ' · C challenges · U championship · Y daily · T learn'
+      : ''), 22, y + 82);
 
-  if (['aim', 'sliding', 'aiWait'].includes(state.phase)) {
+  if (['aim', 'sliding', 'aiWait', 'replay'].includes(state.phase)) {
     drawWeightMeter(ctx, state, 676, y + 20, 306, timeMs, call);
     drawTurnDial(ctx, state, 1032, y + 44, timeMs);
     drawStonesLeft(ctx, state, 1108, y + 14);
@@ -1574,21 +1611,33 @@ function drawTitlePanel(ctx, state, timeMs) {
     + (state.totalEnds === 4 ? ' (tied? extra end decides)' : ''), cx, y + 218);
 
   ctx.fillStyle = '#cfd8dc';
-  ctx.font = '16.5px system-ui, sans-serif';
+  ctx.font = '16px system-ui, sans-serif';
   const lines = [
     '6 stones each per end · you hold the hammer first',
-    'Only the team closest to the button scores.',
-    'Mouse aims · W/S weight · A/D turn · click delivers',
-    'Hold mouse / Space to sweep — carry it farther, hold it straight.',
+    'Mouse aims · W/S weight · A/D turn · click delivers, hold to sweep',
     'Q / E fine aim · 1/2/3 guard/draw/take-out weight · H full help',
-    'C — Endgame Challenges: six preset last-end rescues, star-rated',
+    'C — Endgame Challenges · T — learn in three hands-on steps',
+    'U — Sheet 3 Championship: climb five skips, bank season points',
+    'Y — Daily Draw: today’s seeded rescue, same sheet for everyone',
   ];
-  lines.forEach((line, i) => ctx.fillText(line, cx, y + 252 + i * 27));
+  lines.forEach((line, i) => ctx.fillText(line, cx, y + 248 + i * 25));
+  // Season + daily status, so progress is visible before you throw.
+  const season = state.tournament;
+  const dailyStars = state.dailyResults && state.daily
+    ? state.dailyResults[state.daily.dateKey] : undefined;
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd54f';
+  ctx.fillText(season
+    ? `Season: ${season.points} pts · ${season.wins}W–${season.losses}L`
+      + ` · next: ${currentOpponent(season).name}`
+      + (season.titles ? ` · titles: ${season.titles}` : '')
+      + (dailyStars !== undefined ? ` · daily: ${'★'.repeat(dailyStars)}${'☆'.repeat(3 - dailyStars)}` : ' · daily unplayed')
+    : 'Leave the title still and the sheet demos itself', cx, y + 408);
   ctx.font = '14px system-ui, sans-serif';
   ctx.fillStyle = '#90caf9';
   ctx.fillText(`N — music ${state.musicOn === false ? 'off' : 'on'}`
     + `        B — colours: ${state.colourblind ? 'blue stripes / orange dots' : 'red / gold'}`
-    + '        M — sound', cx, y + 420);
+    + '        M — sound', cx, y + 432);
 
   const pulse = 0.75 + Math.sin(timeMs / 380) * 0.25;
   ctx.globalAlpha = pulse;
@@ -1682,26 +1731,84 @@ function drawTrophy(ctx, cx, cy, scale) {
 }
 
 function drawGameOverPanel(ctx, state, timeMs) {
-  const { y } = panel(ctx, 640, 392);
+  const inTournament = state.mode === 'tournament' && state.tournament;
+  const { x, y } = panel(ctx, inTournament ? 720 : 640, inTournament ? 520 : 392);
   const cx = SHEET.width / 2;
   const won = state.score.you > state.score.rival;
   ctx.textAlign = 'center';
-  if (won) drawTrophy(ctx, cx, y + 66 + Math.sin(timeMs / 500) * 3, 1);
+  if (won) drawTrophy(ctx, cx, y + 58 + Math.sin(timeMs / 500) * 3, 0.9);
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 46px system-ui, sans-serif';
-  ctx.fillText(won ? 'YOU WIN THE MATCH!' : 'RIVAL WINS', cx, y + (won ? 146 : 84));
+  ctx.font = 'bold 42px system-ui, sans-serif';
+  const champion = inTournament
+    && state.tournament.lastResult
+    && state.tournament.lastResult.outcome === 'champion';
+  ctx.fillText(champion ? 'CHAMPION OF SHEET 3!'
+    : won ? 'YOU WIN THE MATCH!' : 'RIVAL WINS', cx, y + (won ? 128 : 76));
   ctx.fillStyle = '#f2b705';
-  ctx.font = 'bold 34px system-ui, sans-serif';
-  ctx.fillText(`You ${state.score.you} — ${state.score.rival} Rival`, cx, y + (won ? 192 : 140));
+  ctx.font = 'bold 32px system-ui, sans-serif';
+  ctx.fillText(`You ${state.score.you} — ${state.score.rival} Rival`, cx, y + (won ? 168 : 122));
   ctx.fillStyle = '#cfd8dc';
-  ctx.font = '17px system-ui, sans-serif';
-  ctx.fillText(won ? 'The button was yours. Good curling!'
-    : 'The hammer tells in the end. Rematch?', cx, y + (won ? 226 : 178));
+  ctx.font = '16px system-ui, sans-serif';
+  ctx.fillText(inTournament
+    ? tournamentHeadline(state.tournament)
+    : won ? 'The button was yours. Good curling!'
+      : 'The hammer tells in the end. Rematch?', cx, y + (won ? 198 : 154));
+
+  if (inTournament) {
+    drawTournamentLadder(ctx, state, x, y + 222);
+    const season = state.tournament;
+    const result = season.lastResult;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd54f';
+    ctx.font = 'bold 17px system-ui, sans-serif';
+    ctx.fillText(`Season points: ${season.points}`
+      + (result ? `  (+${result.pointsEarned} this match)` : '')
+      + ` · ${season.wins}W–${season.losses}L · streak ${season.streak}`
+      + (season.titles ? ` · titles ${season.titles}` : ''), cx, y + 448);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText(`Click for the next rung: ${currentOpponent(season).name} · Esc title`,
+      cx, y + 486);
+    return;
+  }
+
   ctx.font = '15px system-ui, sans-serif';
-  statsLines(state).forEach((line, i) => ctx.fillText(line, cx, y + (won ? 262 : 218) + i * 23));
+  statsLines(state).forEach((line, i) => ctx.fillText(line, cx, y + (won ? 238 : 196) + i * 23));
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 22px system-ui, sans-serif';
   ctx.fillText('Click or press Enter for a rematch', cx, y + 364);
+}
+
+// The five championship rungs as a ladder: cleared rungs ticked, the
+// next opponent lit gold, the rest dimmed — progression at a glance.
+function drawTournamentLadder(ctx, state, panelX, topY) {
+  const season = state.tournament;
+  const rowW = 600;
+  const rowX = SHEET.width / 2 - rowW / 2;
+  void panelX;
+  [...TOURNAMENT_LADDER].reverse().forEach((rung, i) => {
+    const rungIndex = TOURNAMENT_LADDER.length - 1 - i;
+    const ry = topY + i * 42;
+    const isNext = rungIndex === season.rung;
+    const cleared = rungIndex < season.rung
+      || (season.titles > 0 && rungIndex === TOURNAMENT_LADDER.length - 1);
+    ctx.fillStyle = isNext ? 'rgba(242,183,5,0.22)'
+      : cleared ? 'rgba(46,125,50,0.28)' : 'rgba(255,255,255,0.05)';
+    roundRect(ctx, rowX, ry, rowW, 36, 9);
+    ctx.fill();
+    ctx.strokeStyle = isNext ? '#f2b705' : 'rgba(255,255,255,0.20)';
+    ctx.lineWidth = isNext ? 2.4 : 1.2;
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isNext ? '#ffd54f' : '#ffffff';
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.fillText(`${cleared ? '✓' : isNext ? '▶' : '·'}  ${rung.name}`, rowX + 18, ry + 24);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#a9c2d4';
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.fillText(`${rung.ends} ends · ${DIFFICULTY_LABELS[rung.difficulty]} · ${rung.winPoints} pts`,
+      rowX + rowW - 18, ry + 24);
+  });
 }
 
 function drawPauseOverlay(ctx) {
@@ -1748,7 +1855,7 @@ function drawTutorialOverlay(ctx) {
     ['', 'house, are protected. Knock one out and it is restored,'],
     ['', 'your stone removed. From stone six, peel away.'],
     ['KEYS', 'P pause · R restart · V replay · M sound · N music · B colours'],
-    ['', 'C challenges (title screen) · H close help'],
+    ['', 'Title: C challenges · U championship · Y daily · T learn · H close'],
   ];
   rows.forEach(([head, text], i) => {
     const ly = y + 122 + i * 29;
@@ -1968,12 +2075,15 @@ function drawChallengeList(ctx, state) {
 function drawChallengeDone(ctx, state) {
   const { y } = panel(ctx, 640, 380);
   const cx = SHEET.width / 2;
-  const ch = CHALLENGES[state.challengeIndex || 0];
+  const isDaily = state.mode === 'daily' && state.daily;
+  const ch = isDaily ? state.daily : CHALLENGES[state.challengeIndex || 0];
   const result = state.challengeResult || { stars: 0, headline: '', detail: '' };
   ctx.textAlign = 'center';
   ctx.fillStyle = '#90caf9';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(`CHALLENGE ${(state.challengeIndex || 0) + 1} · ${ch.name.toUpperCase()}`, cx, y + 52);
+  ctx.fillText(isDaily
+    ? `${ch.name.toUpperCase()} · ${ch.dateKey}`
+    : `CHALLENGE ${(state.challengeIndex || 0) + 1} · ${ch.name.toUpperCase()}`, cx, y + 52);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 40px system-ui, sans-serif';
   ctx.fillText(result.headline, cx, y + 102);
@@ -1987,11 +2097,240 @@ function drawChallengeDone(ctx, state) {
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 18px system-ui, sans-serif';
   const last = (state.challengeIndex || 0) >= CHALLENGES.length - 1;
-  ctx.fillText(`R retry · Enter ${last ? 'back to list' : 'next challenge'} · L list · Esc title`,
-    cx, y + 300);
-  const total = Object.values(state.challengeStars || {})
-    .reduce((sum, n) => sum + (n || 0), 0);
+  ctx.fillText(isDaily
+    ? 'R retry today’s draw · Enter championship · Esc title'
+    : `R retry · Enter ${last ? 'back to list' : 'next challenge'} · L list · Esc title`,
+  cx, y + 300);
   ctx.fillStyle = '#ffd54f';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(`Total stars: ${total} / ${CHALLENGES.length * 3}`, cx, y + 338);
+  if (isDaily) {
+    const streak = state.dailyStreakCount || 0;
+    ctx.fillText(`Daily streak: ${streak} day${streak === 1 ? '' : 's'}`
+      + ' · a new sheet at midnight', cx, y + 338);
+  } else {
+    const total = Object.values(state.challengeStars || {})
+      .reduce((sum, n) => sum + (n || 0), 0);
+    ctx.fillText(`Total stars: ${total} / ${CHALLENGES.length * 3}`, cx, y + 338);
+  }
+}
+
+function drawTutorialDonePanel(ctx, state) {
+  const { y } = panel(ctx, 640, 300);
+  const cx = SHEET.width / 2;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd54f';
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.fillText('✓ AIM   ✓ WEIGHT   ✓ SWEEP', cx, y + 58);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 40px system-ui, sans-serif';
+  ctx.fillText('YOU CAN CURL', cx, y + 112);
+  ctx.fillStyle = '#cfd8dc';
+  ctx.font = '17px system-ui, sans-serif';
+  wrapCentred(ctx, state.tutorial ? state.tutorial.message : '', cx, y + 152, 540, 24);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.fillText('Click for a match · R practise again · Esc title', cx, y + 252);
+}
+
+// ------------------------------------------------------- mode banners ---
+// One centred banner under the scoreboard tells the player which game
+// they are in: championship rung + season points, today's daily goal,
+// the tutorial checklist, or the attract-demo caption. The sheet map
+// owns the top-left and the house cam the top-right, so the banner
+// stays in the middle where the ice is usually empty.
+function bannerPill(ctx, cx, y, text, fill, fg = '#ffffff') {
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 36;
+  ctx.fillStyle = fill;
+  roundRect(ctx, cx - w / 2, y, w, 34, 17);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, cx, y + 23);
+  return w;
+}
+
+function drawModeBanner(ctx, state, timeMs) {
+  // Panels own the centre in these phases; a banner would ghost through.
+  if (['title', 'challengeList', 'challengeDone', 'endScore', 'gameOver',
+    'tutorialDone'].includes(state.phase)) return;
+  const cx = SHEET.width / 2;
+  const y = 98;
+  if (state.mode === 'tutorial' && state.tutorial) {
+    // Three-step checklist: done steps ticked green, current lit gold.
+    const rows = tutorialChecklist(state.tutorial);
+    const pillW = 168;
+    const totalW = pillW * 3 + 24;
+    rows.forEach((row, i) => {
+      const px = cx - totalW / 2 + i * (pillW + 12);
+      const fill = row.status === 'done' ? 'rgba(46,125,50,0.92)'
+        : row.status === 'current' ? 'rgba(242,183,5,0.95)' : 'rgba(13,38,64,0.88)';
+      ctx.fillStyle = fill;
+      roundRect(ctx, px, y, pillW, 36, 18);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = row.status === 'current' ? '#263238' : '#ffffff';
+      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      const mark = row.status === 'done' ? '✓ ' : row.status === 'current' ? '▶ ' : '';
+      ctx.fillText(mark + row.title, px + pillW / 2, y + 24);
+    });
+    return;
+  }
+  if (state.mode === 'demo') {
+    const pulse = 0.82 + Math.sin(timeMs / 420) * 0.18;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    bannerPill(ctx, cx, y,
+      'ATTRACT DEMO — press any key or click to play',
+      'rgba(106,27,154,0.92)');
+    ctx.restore();
+    return;
+  }
+  if (['title', 'challengeList'].includes(state.phase)) return;
+  if (state.mode === 'tournament' && state.tournament) {
+    const season = state.tournament;
+    bannerPill(ctx, cx, y,
+      `CHAMPIONSHIP · vs ${currentOpponent(season).name}`
+      + ` · season ${season.points} pts · streak ${season.streak}`,
+      'rgba(13,38,64,0.90)', '#ffd54f');
+  } else if (state.mode === 'daily' && state.daily) {
+    bannerPill(ctx, cx, y,
+      `${state.daily.name} · ${state.daily.goalText}`,
+      'rgba(13,38,64,0.90)', '#ffd54f');
+  }
+}
+
+// ------------------------------------------------- slow-mo close-up ---
+// Letterboxed magnified replay around the contact point: house rings
+// and stones redrawn at REPLAY_ZOOM from the recorded frames, impact
+// ring blooming as the source clock crosses the hit, quarter-speed
+// badge and progress bar. Scoreboard and control bar stay visible so
+// the match context (end, hammer, score) never leaves the screen.
+function drawSlowMoReplay(ctx, state, timeMs) {
+  const replay = state.slowMo;
+  // Staged screenshots freeze the close-up at the contact frame.
+  const clock = replayClock(replay, replay.frozenAtMs ?? timeMs);
+  const frame = replayFrameAt(replay, clock.sourceMs);
+  const view = { x: 170, y: 104, w: 940, h: 500 };
+  const cam = replayCamera(replay, {
+    width: view.w, height: view.h,
+    sheetWidth: SHEET.width, sheetHeight: SHEET.height,
+  });
+  const toView = (px, py) => ({
+    x: view.x + view.w / 2 + (px - cam.focusX) * cam.zoom,
+    y: view.y + view.h / 2 + (py - cam.focusY) * cam.zoom,
+  });
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = '#0a1c30';
+  roundRect(ctx, view.x, view.y, view.w, view.h, 16);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = '#f2b705';
+  ctx.lineWidth = 3;
+  roundRect(ctx, view.x, view.y, view.w, view.h, 16);
+  ctx.stroke();
+
+  ctx.save();
+  roundRect(ctx, view.x + 3, view.y + 3, view.w - 6, view.h - 6, 13);
+  ctx.clip();
+  // Magnified ice.
+  const ice = ctx.createLinearGradient(0, view.y, 0, view.y + view.h);
+  ice.addColorStop(0, '#e8f3fa');
+  ice.addColorStop(0.55, '#d7e9f4');
+  ice.addColorStop(1, '#c3dcee');
+  ctx.fillStyle = ice;
+  ctx.fillRect(view.x, view.y, view.w, view.h);
+  // House rings at close-up scale.
+  const tee = toView(SHEET.teeX, SHEET.teeY);
+  const rings = [
+    [SHEET.houseRadius, '#1565c0'],
+    [SHEET.houseRadius * 0.66, '#ffffff'],
+    [SHEET.houseRadius * 0.4, '#c62828'],
+    [SHEET.houseRadius * 0.16, '#ffffff'],
+  ];
+  for (const [radius, colour] of rings) {
+    ctx.beginPath();
+    ctx.arc(tee.x, tee.y, radius * cam.zoom, 0, Math.PI * 2);
+    ctx.fillStyle = colour;
+    ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(21,101,192,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(view.x, tee.y);
+  ctx.lineTo(view.x + view.w, tee.y);
+  ctx.stroke();
+  // Hog line if it falls in frame.
+  const hog = toView(SHEET.hogX, SHEET.teeY);
+  if (hog.x > view.x && hog.x < view.x + view.w) {
+    ctx.strokeStyle = 'rgba(198,40,40,0.7)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(hog.x, view.y);
+    ctx.lineTo(hog.x, view.y + view.h);
+    ctx.stroke();
+  }
+  // Stones from the recorded frame, drawn big by the same stone painter
+  // through a transform (drawStone works in sheet coordinates).
+  ctx.translate(view.x + view.w / 2 - cam.focusX * cam.zoom,
+    view.y + view.h / 2 - cam.focusY * cam.zoom);
+  ctx.scale(cam.zoom, cam.zoom);
+  for (const stone of frame.stones) drawStone(ctx, stone);
+  ctx.restore();
+
+  // Impact ring: blooms for a beat after the source clock passes the hit.
+  const sinceHit = clock.sourceMs - replay.impact.tMs;
+  if (sinceHit >= -120 && sinceHit < 620) {
+    const at = toView(replay.impact.x, replay.impact.y);
+    const frac = Math.max(0, (sinceHit + 120) / 740);
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, 26 + frac * 120, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(230,126,34,${0.95 * (1 - frac)})`;
+    ctx.lineWidth = 6 - frac * 3;
+    ctx.stroke();
+    if (sinceHit >= 0 && sinceHit < 420) {
+      ctx.font = 'bold 30px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.strokeText('CLACK!', at.x, at.y - 64);
+      ctx.fillStyle = '#b95c00';
+      ctx.fillText('CLACK!', at.x, at.y - 64);
+    }
+  }
+
+  // Letterbox bars + badges.
+  ctx.fillStyle = 'rgba(4,14,26,0.88)';
+  ctx.fillRect(view.x, view.y, view.w, 46);
+  ctx.fillRect(view.x, view.y + view.h - 40, view.w, 40);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd54f';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  ctx.fillText(`▶ SLOW-MO REPLAY · ${replay.label}`, view.x + 22, view.y + 32);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.fillText('×0.25 SPEED', view.x + view.w - 22, view.y + 32);
+  // Progress bar along the bottom letterbox.
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  roundRect(ctx, view.x + 22, view.y + view.h - 26, view.w - 220, 9, 4.5);
+  ctx.fill();
+  ctx.fillStyle = '#f2b705';
+  roundRect(ctx, view.x + 22, view.y + view.h - 26,
+    Math.max(9, (view.w - 220) * clock.progress), 9, 4.5);
+  ctx.fill();
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#a9c2d4';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  ctx.fillText('any key skips', view.x + view.w - 22, view.y + view.h - 15);
 }
